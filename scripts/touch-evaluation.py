@@ -4,18 +4,32 @@ Usage: python3 scripts/touch-evaluation.py > /tmp/taps.tsv
 All coordinates, contexts and calibration events are synthetic.
 """
 import csv
+from contextlib import ExitStack
 import random
 import sys
 from collections import Counter, defaultdict
 
 if sys.argv[1:2] == ["results"]:
     results = defaultdict(Counter)
-    with open(sys.argv[2]) as source:
+    with ExitStack() as files:
+        source = files.enter_context(open(sys.argv[2]))
+        events = None
+        if len(sys.argv) > 3:
+            fixture = files.enter_context(open(sys.argv[3]))
+            events = (row for row in csv.reader(fixture, delimiter="\t") if row[0] == "test")
         for group, intended, *decisions in csv.reader(source, delimiter="\t"):
-            for name in [group, "ALL"]:
+            names = [group, "ALL"]
+            if events is not None:
+                event = next(events, None)
+                if event is None or (event[2], event[5]) != (group, intended):
+                    raise ValueError("Touch decisions do not match the supplied fixture")
+                names.append("mode/" + event[1].split("_")[1])
+            for name in names:
                 results[name]["n"] += 1
                 for stage, decision in zip(["baseline", "geometry", "context", "personal"], decisions):
                     results[name][stage] += decision == intended
+        if events is not None and next(events, None) is not None:
+            raise ValueError("Touch decisions end before the fixture")
     print("group\ttaps\tbaseline\tgeometry\tcontext\tpersonal")
     for group, counts in sorted(results.items()):
         print(group, *(counts[col] for col in ["n", "baseline", "geometry", "context", "personal"]), sep="\t")

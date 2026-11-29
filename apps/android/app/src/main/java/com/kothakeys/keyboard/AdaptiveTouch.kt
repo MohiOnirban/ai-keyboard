@@ -29,9 +29,9 @@ internal class TouchLanguage(lines: Sequence<String>) {
     fun after(language: String, prefix: String, startsWord: Boolean = true): Map<String, Int> {
         if (prefix.isEmpty()) return emptyMap()
         // All physical alphabet keys supported here are in the BMP, including Bangla marks.
-        val suffix = prefix.takeLast(2).lowercase()
         val table = tables[language] ?: return emptyMap()
-        if (startsWord && prefix.length <= 2) table["^$suffix"]?.let { return it }
+        if (startsWord && prefix.length <= 6) table["^" + prefix.lowercase()]?.let { return it }
+        val suffix = prefix.takeLast(2).lowercase()
         return table[suffix] ?: table[suffix.takeLast(1)] ?: emptyMap()
     }
 }

@@ -32,9 +32,10 @@ struct TouchLanguage {
 
   func strengths(language: String, prefix: String, startsWord: Bool = true) -> [String: Int] {
     guard !prefix.isEmpty, let table = contexts[language] else { return [:] }
-    let normalized = prefix.lowercased()
-    if startsWord, normalized.unicodeScalars.count <= 2, let initial = table["^" + normalized] { return initial }
-    let suffix = normalized.unicodeScalars.suffix(2)
+    if startsWord, prefix.unicodeScalars.dropFirst(6).isEmpty, let initial = table["^" + prefix.lowercased()] {
+      return initial
+    }
+    let suffix = String(prefix.unicodeScalars.suffix(2)).lowercased().unicodeScalars
     return table[String(suffix)] ?? table[String(suffix.suffix(1))] ?? [:]
   }
 }

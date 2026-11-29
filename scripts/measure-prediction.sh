@@ -14,8 +14,8 @@ if [[ "$platform" == *-touch ]]; then
 fi
 measure_touch() {
   local decisions=$2
-  "$1" "$dataset" > "$decisions"
-  python3 scripts/touch-evaluation.py results "$decisions"
+  "$1" "$dataset" "${@:3}" > "$decisions"
+  python3 scripts/touch-evaluation.py results "$decisions" "$dataset"
 }
 if [[ "$platform" == *-glide ]]; then
   dataset=${2:-$work/glide.tsv}
@@ -27,8 +27,8 @@ case "$platform" in
   ios-touch)
     xcrun swiftc -O -module-cache-path "$work/cache" apps/ios/Common/TouchResolver.swift \
       apps/ios/Tests/TouchReplay.swift -o "$work/measure"
-    replay() { "$work/measure" shared/touch-language.tsv "$1"; }
-    measure_touch replay "${3:-$work/decisions.tsv}"
+    replay() { "$work/measure" shared/touch-language.tsv "$@"; }
+    measure_touch replay "${3:-$work/decisions.tsv}" "${@:4}"
     ;;
   ios-glide)
     xcrun swiftc -O -module-cache-path "$work/cache" apps/ios/Common/GlideDecoder.swift \
@@ -60,8 +60,8 @@ case "$platform" in
       java -cp "${(j.:.)compiler_jars}" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
         -jvm-target 17 -no-stdlib -no-reflect -cp "${(j.:.)runtime_jars}" -d "$work/measure.jar" \
         "$android/AdaptiveTouch.kt" tools/touch-replay/TouchReplay.kt
-      replay() { java -cp "$work/measure.jar:${(j.:.)runtime_jars}" com.kothakeys.keyboard.TouchReplayKt shared/touch-language.tsv "$1"; }
-      measure_touch replay "${3:-$work/decisions.tsv}"
+      replay() { java -cp "$work/measure.jar:${(j.:.)runtime_jars}" com.kothakeys.keyboard.TouchReplayKt shared/touch-language.tsv "$@"; }
+      measure_touch replay "${3:-$work/decisions.tsv}" "${@:4}"
       exit
     fi
     if [[ "$platform" == android-glide ]]; then
@@ -79,7 +79,7 @@ case "$platform" in
       shared/predict.tsv "$dataset" shared/wordfreq.tsv
     ;;
   *)
-    printf '%s\n' 'Usage: zsh scripts/measure-prediction.sh {ios|android|ios-glide|android-glide|ios-touch|android-touch} [dataset.tsv] [touch-decisions.tsv]' >&2
+    printf '%s\n' 'Usage: zsh scripts/measure-prediction.sh {ios|android|ios-glide|android-glide|ios-touch|android-touch} [dataset.tsv] [touch-decisions.tsv] [--typed-context]' >&2
     exit 2
     ;;
 esac

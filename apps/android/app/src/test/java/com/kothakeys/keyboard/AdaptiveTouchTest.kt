@@ -35,6 +35,23 @@ class AdaptiveTouchTest {
         assertEquals("g", model.choose(45f, 0f, latin, language.after("en", "QXT")))
     }
 
+    @Test fun longPriorsRequireAnExactWordStartAndAtMostSixScalars() {
+        val model = TouchLanguage(sequenceOf(
+            "banglish\t^bhalob\ta=62",
+            "banglish\t^xbhalob\tz=99",
+            "banglish\tob\te=35",
+            "bn\t^অপেক্ষ\tা=94",
+            "bn\t্ষ\tর=12",
+        ))
+        assertEquals(mapOf("a" to 62), model.after("banglish", "BHALOB"))
+        for (prefix in listOf("xbhalob", "alob")) {
+            assertEquals(mapOf("e" to 35), model.after("banglish", prefix))
+        }
+        assertEquals(mapOf("e" to 35), model.after("banglish", "bhalob", startsWord = false))
+        assertEquals(mapOf("া" to 94), model.after("bn", "অপেক্ষ"))
+        assertEquals(mapOf("র" to 12), model.after("bn", "অপেক্ষ", startsWord = false))
+    }
+
     @Test fun centeredCombiningKeysRetainTheirPhysicalTargetsWithStrongPriorsAndCalibration() {
         val mark = g.copy(label = "\u09bf")
         val consonant = h.copy(label = "\u09a1\u09bc")

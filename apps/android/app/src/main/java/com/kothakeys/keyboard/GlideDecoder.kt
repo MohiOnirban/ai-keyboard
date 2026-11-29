@@ -31,6 +31,7 @@ internal class GlideDecoder(vocabulary: Map<String, Int>) {
         val length = length(points)
         if (length !in 0.85..120.0) return emptyList()
         val observed = resample(points, length)
+        val alignedCosts = if (length >= MIN_ALIGNMENT_LENGTH) DoubleArray(SAMPLES * SAMPLES) else null
         fun endpoints(p: GlidePoint) = centers.filterValues { distance(it, p) <= 0.98 }.keys
         val preferred = contextual.map(String::lowercase)
         val best = mutableListOf<Match>()
@@ -43,8 +44,12 @@ internal class GlideDecoder(vocabulary: Map<String, Int>) {
                     val delta = observed[i] - (template.shape[i].toInt() and 255) / 20.0
                     squared += delta * delta
                 }
-                val error = squared / SAMPLES
-                if (error > 0.92) continue
+                val pointError = squared / SAMPLES
+                if (pointError > 0.92) continue
+                // Rounding turns changes where equal-distance samples fall on the rest of a long path.
+                val error = if (alignedCosts != null && template.length >= MIN_ALIGNMENT_LENGTH && pointError > 0.10) {
+                    minOf(pointError, alignedError(observed, template.shape, alignedCosts) + 0.025)
+                } else pointError
                 val index = preferred.indexOf(template.word)
                 val context = if (index in 0..2) 0.08 - index * 0.02 else 0.0
                 val cost = error + 0.24 * abs(ln(ratio)) - 0.012 * template.prior - context
@@ -61,6 +66,9 @@ internal class GlideDecoder(vocabulary: Map<String, Int>) {
 
     private companion object {
         const val SAMPLES = 24
+        const val MIN_ALIGNMENT_LENGTH = 10.0
+        const val ALIGNMENT_RADIUS = 3
+        const val ALIGNMENT_GAP_COST = 0.24
         val centers = buildMap {
             for ((y, row) in listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").withIndex()) {
                 val inset = (10 - row.length) / 2.0
@@ -72,6 +80,32 @@ internal class GlideDecoder(vocabulary: Map<String, Int>) {
             var length = 0.0
             for (i in 1 until points.size) length += distance(points[i - 1], points[i])
             return length
+        }
+        fun alignedError(observed: DoubleArray, shape: ByteArray, costs: DoubleArray): Double {
+            for (i in 0 until SAMPLES) {
+                val x = observed[2 * i]
+                val y = observed[2 * i + 1]
+                for (j in maxOf(0, i - ALIGNMENT_RADIUS)..minOf(SAMPLES - 1, i + ALIGNMENT_RADIUS)) {
+                    val dx = x - (shape[2 * j].toInt() and 255) / 20.0
+                    val dy = y - (shape[2 * j + 1].toInt() and 255) / 20.0
+                    val offset = i * SAMPLES + j
+                    val squared = dx * dx + dy * dy
+                    if (i == 0 && j == 0) {
+                        costs[offset] = squared
+                        continue
+                    }
+                    // Keep the alignment in order and charge for matching either sample twice.
+                    val diagonal = if (i > 0 && j > 0) costs[offset - SAMPLES - 1] else Double.POSITIVE_INFINITY
+                    val previousObserved = if (i > 0 && j < i + ALIGNMENT_RADIUS) {
+                        costs[offset - SAMPLES] + ALIGNMENT_GAP_COST
+                    } else Double.POSITIVE_INFINITY
+                    val previousTemplate = if (j > 0 && i < j + ALIGNMENT_RADIUS) {
+                        costs[offset - 1] + ALIGNMENT_GAP_COST
+                    } else Double.POSITIVE_INFINITY
+                    costs[offset] = squared + minOf(diagonal, previousObserved, previousTemplate)
+                }
+            }
+            return costs.last() / SAMPLES
         }
         fun resample(points: List<GlidePoint>, total: Double): DoubleArray {
             val result = DoubleArray(SAMPLES * 2)

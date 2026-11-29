@@ -65,9 +65,23 @@ internal class EditorAccess {
     var end = -1
     private val graphemes = BreakIterator.getCharacterInstance()
 
-    fun update(start: Int, end: Int) {
+    private var composingStart = -1
+    private var composingEnd = -1
+
+    fun update(start: Int, end: Int, composingStart: Int = -1, composingEnd: Int = -1) {
         this.start = start
         this.end = end
+        this.composingStart = composingStart
+        this.composingEnd = composingEnd
+    }
+
+    /** A current composing span can be committed directly, including in editors without absolute range edits. */
+    fun composingWord(connection: InputConnection, expected: String): EditorRange? {
+        if (expected.isEmpty() || composingStart < 0 || composingEnd - composingStart != expected.length ||
+            start != end || end != composingEnd) return null
+        val current = snapshot(connection) ?: return null
+        if (current.start != current.end || current.offset + current.end != composingEnd) return null
+        return current.range(current.end - expected.length, current.end)?.takeIf { it.value == expected }
     }
 
     fun snapshot(connection: InputConnection, afterLimit: Int = 64): TextSnapshot? {

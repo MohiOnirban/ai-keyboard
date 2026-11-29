@@ -100,7 +100,13 @@ open class KeyboardJourneyTest {
         }
         type("becuase", "Space", physical = true)
         eventually("corrected because in the Playground") {
-            field()?.let { true.takeIf { _ -> it.text?.toString() == "Hello because " && it.textSelectionEnd == 14 } }
+            field()?.takeIf { it.text?.toString() == "Hello because " && it.textSelectionEnd == 14 }
+        }
+        type("whats", "Space", physical = true)
+        type("mistke", "Space", physical = true)
+        eventually("accepted both corrections on Space") {
+            field()?.takeIf { it.text?.toString() == "Hello because what's mistake " &&
+                it.textSelectionEnd == it.text.length }
         }
     }
 

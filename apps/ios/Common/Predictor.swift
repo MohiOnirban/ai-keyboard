@@ -412,7 +412,8 @@ struct Predictor {
     else { return nil }
     let contextCount = context.one[best.word, default: 0] + context.two[best.word, default: 0] * 2
     let adjacentContext = context.hasPrevious ? contextCount : 0
-    if best.edit != .split && adjacentContext == 0 && ranked.contains(where: { $0.edit == .split }) { return nil }
+    let grammatical = best.edit == .apostrophe && Self.isRegularContraction(best.word)
+    if best.edit != .split && !grammatical && adjacentContext == 0 && ranked.contains(where: { $0.edit == .split }) { return nil }
     let corpusCount = lexicon.occurrences[best.word, default: 0]
     let count = lexicon.words[best.word, default: 0]
     // One phrase example cannot settle two plausible repairs that add and remove different letters.
@@ -428,17 +429,30 @@ struct Predictor {
     let margin = best.score - (ranked.dropFirst().first?.score ?? 0)
     // The spelling filter already excludes common bare words and forms present in the authored corpus.
     let authoredContraction = corpusCount >= 8 && lexicon.words[query] != nil
-    if best.edit == .apostrophe && (contextCount > 0 || lexicon.words[query] == nil && frequent || authoredContraction)
+    if best.edit == .apostrophe && (contextCount > 0 || lexicon.words[query] == nil && frequent || authoredContraction || grammatical && corpusCount > 0)
       || best.edit == .transpose && (frequent || contextCount >= 2)
       || best.edit == .repeated && query.count >= 4 && frequent && margin >= 5
       || [.insertOrDelete, .adjacent, .substitute].contains(best.edit) &&
-        (adjacentContext >= 2 || context.right[best.word, default: 0] > 0 || query.count >= 6 && count >= 1_000 && margin >= 6)
+        (adjacentContext >= 2 || context.right[best.word, default: 0] > 0 || query.count >= 6 && count >= 1_000 && margin >= 6 ||
+         best.edit == .insertOrDelete && query.count >= 4 && best.word.count == query.count + 1 && count >= 10_000 && margin >= 8)
       || best.edit == .doubleEdit && query.count >= 7 && count >= 5_000 && margin >= 3
       || best.edit == .split && best.score >= 31 && (best.word.split(separator: " ").count >= 3 ||
         !ranked.contains { $0.edit != .split && lexicon.words[$0.word, default: 0] >= 2_000 }) {
       return Self.matchCase(best.word, to: prefix, language: language)
     }
     return nil
+  }
+
+  private static func isRegularContraction(_ word: String) -> Bool {
+    let parts = word.split(separator: "'", maxSplits: 1)
+    guard parts.count == 2 else { return false }
+    switch parts[1] {
+    case "s": return ["what", "who", "where", "when", "why", "how", "that", "there", "here"].contains(parts[0])
+    case "ve", "re": return ["i", "you", "we", "they"].contains(parts[0])
+    case "t": return word.hasSuffix("n't") && ["is", "are", "was", "were", "do", "does", "did",
+      "have", "has", "had", "could", "should", "would", "must", "need", "might"].contains(word.dropLast(3))
+    default: return false
+    }
   }
 
   private func spellings(_ query: String, language: TypingLanguage, lexicon: Lexicon,

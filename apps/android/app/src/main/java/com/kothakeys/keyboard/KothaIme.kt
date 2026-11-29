@@ -220,7 +220,7 @@ class KothaIme : InputMethodService() {
         candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        editor.update(newSelStart, newSelEnd)
+        editor.update(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         val connection = currentInputConnection
         if (content == ContentMode.Voice && dictation.active &&
             voiceTargetRange?.matches(connection?.let { editor.editSnapshot(it) }) != true
@@ -910,8 +910,9 @@ class KothaIme : InputMethodService() {
         val language = state.language
         val raw = word
         val visible = displayedWord()
-        val snapshot = if (wordAssisted || directWord.isNotEmpty()) editor.editSnapshot(connection) else null
-        val range = if (visible.isNotEmpty() && snapshot != null && snapshot.start == snapshot.end &&
+        val composing = if (wordAssisted) editor.composingWord(connection, visible) else null
+        val snapshot = if (composing == null && (wordAssisted || directWord.isNotEmpty())) editor.editSnapshot(connection) else null
+        val range = composing ?: if (visible.isNotEmpty() && snapshot != null && snapshot.start == snapshot.end &&
             snapshot.start >= visible.length && snapshot.text.substring(0, snapshot.start).endsWith(visible)) {
             snapshot.range(snapshot.start - visible.length, snapshot.start)
         } else null
@@ -927,7 +928,10 @@ class KothaIme : InputMethodService() {
         val literal = typedOriginal
         if (range != null && safeBoundary && (corrected != null || language == TypingLanguage.English && literal != raw)) {
             val replacement = (corrected ?: visible) + delimiter
-            if (editor.replaceRange(connection, range, replacement)) {
+            // Commit the correction and delimiter together, as a normal final IME composition.
+            val committed = if (composing != null) connection.commitText(replacement, 1)
+                else editor.replaceRange(connection, range, replacement)
+            if (committed) {
                 correctionUndo = TrackedEdit(range.after(replacement), literal + delimiter, literal,
                     rejection = corrected?.let { raw to it })
                 forgetWord()

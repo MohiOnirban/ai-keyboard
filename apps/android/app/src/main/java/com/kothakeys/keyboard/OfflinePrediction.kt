@@ -297,7 +297,8 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
         val pairUses = related.pair[best.word] ?: 0
         val previousUses = related.previous[best.word] ?: 0
         val strongContext = pairUses >= 1 || previousUses >= 2
-        if (best.edit != Edit.Split && !strongContext && options.any { it.edit == Edit.Split }) return null
+        val grammatical = best.edit == Edit.Apostrophe && isRegularContraction(best.word)
+        if (best.edit != Edit.Split && !grammatical && !strongContext && options.any { it.edit == Edit.Split }) return null
         val literalFrequency = data.words[key] ?: 0
         if (literalFrequency > 0 && best.edit != Edit.Split) {
             if (best.edit != Edit.Apostrophe || literalFrequency >= 50_000 || key in data.authored ||
@@ -305,7 +306,7 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
             // Subtitle dialogue often drops apostrophes. Trust common authored contractions over rare bare forms.
             val authoredUses = (data.starts[best.word] ?: 0) + data.preceding[best.word].orEmpty().values.sum()
             val supportsContraction = strongContext || previousUses >= 1 ||
-                literalFrequency < 12_000 && ((related.start[best.word] ?: 0) >= 2 || authoredUses >= 8)
+                literalFrequency < 12_000 && ((related.start[best.word] ?: 0) >= 2 || authoredUses >= 8 || grammatical && authoredUses > 0)
             if (!supportsContraction) return null
         }
         // One phrase example cannot settle two plausible repairs that add and remove different letters.
@@ -314,17 +315,29 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
             options.any { it.edit == Edit.InsertDelete && it.word.length > key.length &&
                 it.frequency >= 1_000 && it.frequency.toLong() * 8 >= best.frequency }) return null
         val confident = when (best.edit) {
-            Edit.Apostrophe -> best.frequency >= 2 && margin >= 3
+            Edit.Apostrophe -> (best.frequency >= 2 || grammatical) && margin >= 3
             Edit.Transposed -> key.length >= 3 && best.frequency >= 2 && margin >= 2
             Edit.Repeated -> key.length >= 4 && best.frequency >= 5 && margin >= 2
             Edit.InsertDelete, Edit.Neighbor, Edit.Substitute -> key.length >= 4 &&
                 ((strongContext || (related.following[best.word] ?: 0) > 0) && margin >= 3 ||
-                 key.length >= 6 && best.frequency >= 1_000 && margin >= 6)
+                 key.length >= 6 && best.frequency >= 1_000 && margin >= 6 ||
+                 best.edit == Edit.InsertDelete && best.word.length == key.length + 1 && best.frequency >= 10_000 && margin >= 8)
             Edit.DoubleEdit -> key.length >= 7 && best.frequency >= 5_000 && margin >= 3
             Edit.Split -> best.frequency >= 2 && margin >= 3 &&
                 (options.none { it.edit != Edit.Split && it.frequency >= 2_000 } || best.word.count { it == ' ' } >= 2)
         }
         return best.takeIf { confident }
+    }
+
+    // These grammatical forms are productive even when a particular sentence is absent from the corpus.
+    private fun isRegularContraction(word: String): Boolean {
+        val stem = word.substringBefore('\'')
+        return when (word.substringAfter('\'', "")) {
+            "s" -> stem in QUESTION_SUBJECTS
+            "ve", "re" -> stem in PLURAL_SUBJECTS
+            "t" -> word.endsWith("n't") && word.dropLast(3) in NEGATED_AUXILIARIES
+            else -> false
+        }
     }
 
     private fun edits(
@@ -462,6 +475,11 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
     }
 
     companion object {
+        private val QUESTION_SUBJECTS = setOf("what", "who", "where", "when", "why", "how", "that", "there", "here")
+        private val PLURAL_SUBJECTS = setOf("i", "you", "we", "they")
+        private val NEGATED_AUXILIARIES = setOf("is", "are", "was", "were", "do", "does", "did",
+            "have", "has", "had", "could", "should", "would", "must", "need", "might")
+
         private const val MAX_SUGGESTIONS = 3
         private const val MAX_EDIT_LENGTH = 24
         private const val MIN_RECOVERY_LENGTH = 6

@@ -112,6 +112,7 @@ class KothaIme : InputMethodService() {
     private var directWord = ""
     private var directStartedWord = false
     private var correctionUndo: TrackedEdit? = null
+    private var coldBoundary: PendingBoundary? = null
     private var autoSpace: EditorRange? = null
     private var previousSpace: EditorRange? = null
     private var spaceTime = 0L
@@ -153,6 +154,7 @@ class KothaIme : InputMethodService() {
             prediction = offline
             handler.post {
                 if (!predictionWorker.isShutdown) {
+                    completeColdBoundary(offline)
                     invalidatePrediction()
                     renderSuggestions()
                 }
@@ -234,6 +236,7 @@ class KothaIme : InputMethodService() {
     override fun onFinishInputView(finishingInput: Boolean) {
         stopRepeat()
         settings.flushTouchCalibration()
+        coldBoundary = null
         finishWord()
         returnToTyping()
         super.onFinishInputView(finishingInput)
@@ -851,6 +854,8 @@ class KothaIme : InputMethodService() {
                 else -> state.copy(shift = !state.shift)
             }
             lastShift = now
+            val deck = body?.getChildAt(0)
+            if (deck != null && grid.updateAlphabetCase(deck, state.shift || state.caps, caps = state.caps)) return
         }
         renderBody()
     }
@@ -968,8 +973,9 @@ class KothaIme : InputMethodService() {
         val safeBoundary = range != null && range.right.firstOrNull()?.let { !it.isLetterOrDigit() && it !in "@._/" } != false
         val context = if (completed != null) predictionRequest?.context ?: PredictionContext()
             else wordContext.copy(allowSegmentation = settings.automaticSpacing, touchHints = wordHints.toMap())
+        val model = prediction
         val corrected = if (safeBoundary && settings.correction && language == TypingLanguage.English) {
-            prediction?.autocorrect(language, raw, context, settings.predictionProfile(language))
+            model?.autocorrect(language, raw, context, settings.predictionProfile(language))
         } else null
         val learn = raw.takeIf { wordAssisted && safeBoundary }?.let { corrected ?: visible }
             ?: directWord.takeIf { it.isNotEmpty() && snapshot?.wordAtCursor()?.range?.value == it }
@@ -988,9 +994,37 @@ class KothaIme : InputMethodService() {
             }
         }
         finishWord()
-        if (connection.commitText(delimiter, 1) && learn != null) {
+        if (!connection.commitText(delimiter, 1)) return
+        if (model == null && language == TypingLanguage.English && settings.correction &&
+            range != null && safeBoundary && raw.isNotEmpty()) {
+            coldBoundary = PendingBoundary(range.after(visible.ifEmpty { raw } + delimiter), raw, literal, delimiter, context)
+        } else if (learn != null) {
             settings.learnWord(language, learn)
             settings.learnPair(language, preceding, learn)
+        }
+    }
+
+    // Predictions load off the input thread. A cold start may finish after Space has already
+    // committed a literal word. Only the most recent untouched editor range may be revisited.
+    private fun completeColdBoundary(model: OfflinePrediction) {
+        val boundary = coldBoundary ?: return
+        coldBoundary = null
+        if (!isInputViewShown || !traits.wordAssistance || !settings.correction ||
+            state.language != TypingLanguage.English || content != ContentMode.Typing) return
+        val connection = currentInputConnection ?: return
+        val range = boundary.range
+        if (!range.matches(editor.editSnapshot(connection, range.needsEndProof))) return
+        val language = TypingLanguage.English
+        val corrected = model.autocorrect(language, boundary.raw, boundary.context, settings.predictionProfile(language))
+        if (corrected == null) {
+            settings.learnWord(language, boundary.raw)
+            settings.learnPair(language, boundary.context.previous, boundary.raw)
+            return
+        }
+        val replacement = corrected + boundary.delimiter
+        if (editor.replaceRange(connection, range, replacement)) {
+            correctionUndo = TrackedEdit(range.after(replacement), boundary.literal + boundary.delimiter,
+                boundary.literal, rejection = boundary.raw to corrected)
         }
     }
 
@@ -1325,6 +1359,7 @@ class KothaIme : InputMethodService() {
     }
 
     private fun invalidateGlide() {
+        coldBoundary = null
         glideEpoch++
         glideOptions = emptyList()
     }
@@ -1406,6 +1441,10 @@ class KothaIme : InputMethodService() {
         val profile: PredictionProfile,
         val nextEnabled: Boolean,
         val wordAssisted: Boolean,
+    )
+
+    private data class PendingBoundary(
+        val range: EditorRange, val raw: String, val literal: String, val delimiter: String, val context: PredictionContext,
     )
 
     private data class TrackedEdit(

@@ -208,8 +208,9 @@ internal class KeyboardViews(val context: Context, val colors: KeyboardColors, h
         row.addView(item, LinearLayout.LayoutParams(0, -1, weight))
     }
 
-    fun gridSpacer(row: LinearLayout, weight: Float) {
-        gridItem(row, View(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, weight)
+    fun gridSpacer(row: LinearLayout, weight: Float) = View(context).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        gridItem(row, this, weight)
     }
 
     fun rowFill(grid: LinearLayout, row: View, weight: Float = 1f) {

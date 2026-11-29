@@ -2,11 +2,14 @@ package com.kothakeys.keyboard
 
 import android.app.Activity
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import androidx.test.platform.app.InstrumentationRegistry
@@ -38,7 +41,9 @@ class KeyboardGridTouchTest {
 
     private fun loadGrid(
         state: TypingState = TypingState(TypingLanguage.English), traits: EditorTraits = EditorTraits(),
-        touchPolicy: KeyboardTouchPolicy? = null, glide: Boolean = false, typed: (() -> Unit)? = null,
+        touchPolicy: KeyboardTouchPolicy? = null, glide: Boolean = false, shifted: () -> Unit = {},
+        chooseLanguage: () -> Unit = {}, typed: (() -> Unit)? = null, moveCursor: (Boolean) -> Unit = {},
+        repeatStarted: () -> Unit = {}, repeatStopped: () -> Unit = {},
     ) {
         instrumentation.runOnMainSync {
             val views = KeyboardViews(activity, KeyboardColors.from(dark = false), KeyboardHeight.Standard)
@@ -47,7 +52,8 @@ class KeyboardGridTouchTest {
                 hints.add(hint)
                 hint = null
                 typed?.invoke()
-            }, {}, {}, {}, {}, { output.append('⌫') }, {}, {}, {}, {}, { hint = it }, { glides.add(it) }, { glide }, { false }, {},
+            }, shifted, {}, {}, chooseLanguage, { output.append('⌫') }, repeatStarted, repeatStopped,
+                { output.append('\n') }, {}, { hint = it }, { glides.add(it) }, { glide }, { false }, moveCursor,
                 touchPolicy)
             grid = keyboard.layout(state, traits, "↵", panelEditing = false)
             activity.setContentView(FrameLayout(activity).apply {
@@ -139,6 +145,24 @@ class KeyboardGridTouchTest {
         assertTrue(accepted.isEmpty())
     }
 
+    @Test fun staleEventTimestampsDoNotTurnShortTapsIntoHolds() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), chooseLanguage = { output.append("[language picker]") })
+        for (name in listOf("y", "Space")) {
+            send {
+                val touch = controlFinger(0, name)
+                val stampedDown = SystemClock.uptimeMillis() - ViewConfiguration.getLongPressTimeout() - 250L
+                event(MotionEvent.ACTION_DOWN, touch, stampedTime = stampedDown)
+                // The short UP arrives on a later UI turn after the stale DOWN was dispatched.
+                Handler(Looper.getMainLooper()).post {
+                    event(MotionEvent.ACTION_UP, touch, stampedTime = stampedDown + 48L)
+                }
+            }
+        }
+        assertEquals("y ", output.toString())
+        assertEquals(listOf("y"), accepted)
+    }
+
     @Test fun singlePointerGlideDoesNotEmitOrTrainALetter() {
         val accepted = mutableListOf<String>()
         loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
@@ -208,6 +232,175 @@ class KeyboardGridTouchTest {
         assertEquals(listOf("t", "h", "g"), accepted)
     }
 
+    @Test fun overlappingBorderTapUsesTheLetterCommittedAheadOfIt() {
+        val accepted = mutableListOf<String>()
+        val calibration = TouchCalibration()
+        val language = activity.assets.open("touch-language.tsv").bufferedReader().use {
+            TouchLanguage(it.lineSequence())
+        }
+        loadGrid(touchPolicy = object : KeyboardTouchPolicy {
+            override fun resolve(x: Float, y: Float, keys: List<TouchKey>) =
+                calibration.choose(x, y, keys, language.after("en", output.toString()))
+
+            override fun accepted(x: Float, y: Float, key: TouchKey) {
+                accepted.add(key.label)
+            }
+        })
+        send {
+            val edge = finger(1, 'g', columnFraction = .94f)
+            event(MotionEvent.ACTION_DOWN, edge)
+            event(MotionEvent.ACTION_UP, edge)
+        }
+        assertEquals("g", output.toString())
+        send {
+            output.clear()
+            accepted.clear()
+            val t = finger(0, 't')
+            val edge = finger(1, 'g', columnFraction = .94f)
+            event(MotionEvent.ACTION_DOWN, t)
+            event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), t, edge)
+            event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), t, edge)
+        }
+        assertEquals("", output.toString())
+        send { event(MotionEvent.ACTION_UP, finger(0, 't')) }
+        assertEquals("th", output.toString())
+        assertEquals(listOf("t", "h"), accepted)
+    }
+
+    @Test fun rapidTwoThumbBurstKeepsRepeatedKeysAndReusedPointerIds() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted))
+        send {
+            listOf('l' to 'e', 't' to 't', 'e' to 'r', 'e' to 'd').forEach { (left, right) ->
+                val first = finger(0, left, columnFraction = .34f)
+                val second = finger(1, right, columnFraction = .66f)
+                event(MotionEvent.ACTION_DOWN, first, elapsedMillis = 45L)
+                event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), first, second, elapsedMillis = 55L)
+                event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), first, second, elapsedMillis = 30L)
+                event(MotionEvent.ACTION_UP, first, elapsedMillis = 15L)
+            }
+        }
+        assertEquals("lettered", output.toString())
+        assertEquals("lettered".map(Char::toString), accepted)
+    }
+
+    @Test fun overlappingYouPreservesTheOriginalOThroughNeighborRelease() {
+        val trials = mutableListOf<Pair<String, List<String>>>()
+        for ((oColumnFraction, moveOutsideOriginalSlop) in listOf(.50f to false, .15f to false, .15f to true)) {
+            val trace = mutableListOf<String>()
+            val calibration = TouchCalibration()
+            loadGrid(glide = true, typed = { trace.add("type:$output") }, touchPolicy = object : KeyboardTouchPolicy {
+                override fun resolve(x: Float, y: Float, keys: List<TouchKey>): String? =
+                    calibration.choose(x, y, keys).also { trace.add("score:$it") }
+
+                override fun accepted(x: Float, y: Float, key: TouchKey) {
+                    trace.add("accepted:${key.label}")
+                }
+            })
+            send {
+                output.clear()
+                val y = finger(0, 'y')
+                val o = finger(1, 'o', columnFraction = oColumnFraction)
+                val oNearI = finger(1, 'o', columnFraction = -.17f)
+                val oAtI = finger(1, 'i')
+                val u = finger(0, 'u')
+                trace.add("Y down #0")
+                event(MotionEvent.ACTION_DOWN, y)
+                trace.add("O down #1 at slot fraction $oColumnFraction, +36ms")
+                event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), y, o, elapsedMillis = 36L)
+                trace.add("Y up #0, O age 25ms")
+                event(pointerAction(MotionEvent.ACTION_POINTER_UP, 0), y, o, elapsedMillis = 25L)
+                trace.add("O move toward I, O age 75ms")
+                event(MotionEvent.ACTION_MOVE, oNearI, elapsedMillis = 50L)
+                trace.add("U down #0, O age 115ms")
+                event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), oNearI, u, elapsedMillis = 40L)
+                if (moveOutsideOriginalSlop) {
+                    trace.add("O move to I center, O age 150ms")
+                    event(MotionEvent.ACTION_MOVE, oAtI, u, elapsedMillis = 35L)
+                }
+                trace.add("O up #1 over I, O age 160ms")
+                event(pointerAction(MotionEvent.ACTION_POINTER_UP, 0), oAtI, u,
+                    elapsedMillis = if (moveOutsideOriginalSlop) 10L else 45L)
+                trace.add("U up #0")
+                event(MotionEvent.ACTION_UP, u)
+            }
+            val sequence = trace.joinToString(" | ")
+            Log.i("KothaSyntheticTouch", sequence)
+            trials.add(output.toString() to trace)
+            assertTrue(glides.isEmpty())
+        }
+        assertEquals(trials.joinToString("\n") { it.second.joinToString(" | ") },
+            listOf("you", "you", "you"), trials.map { it.first })
+        for ((_, trace) in trials) {
+            assertEquals(listOf("accepted:y", "accepted:o", "accepted:u"), trace.filter { it.startsWith("accepted:") })
+        }
+    }
+
+    @Test fun firstFingerCanRollAfterAnOverlappingSecondFingerLifts() = send {
+        val o = finger(0, 'o', columnFraction = .15f)
+        val oAtI = finger(0, 'i')
+        val u = finger(1, 'u')
+        event(MotionEvent.ACTION_DOWN, o)
+        event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), o, u, elapsedMillis = 40L)
+        event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), o, u, elapsedMillis = 55L)
+        event(MotionEvent.ACTION_MOVE, oAtI, elapsedMillis = 35L)
+        event(MotionEvent.ACTION_UP, oAtI, elapsedMillis = 25L)
+    }.also { assertEquals("ou", output.toString()) }
+
+    @Test fun finalUCanRollToItsNeighborAndLiftBeforeO() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            val y = finger(0, 'y')
+            val o = finger(0, 'o')
+            val u = finger(1, 'u', columnFraction = .15f)
+            val uAtY = finger(1, 'y')
+            event(MotionEvent.ACTION_DOWN, y)
+            event(MotionEvent.ACTION_UP, y, elapsedMillis = 45L)
+            event(MotionEvent.ACTION_DOWN, o, elapsedMillis = 30L)
+            event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), o, u, elapsedMillis = 32L)
+            event(MotionEvent.ACTION_MOVE, o, uAtY, elapsedMillis = 120L)
+            event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), o, uAtY, elapsedMillis = 25L)
+        }
+        assertEquals("y", output.toString())
+        send { event(MotionEvent.ACTION_UP, finger(0, 'o')) }
+        assertEquals("you", output.toString())
+        assertEquals(listOf("y", "o", "u"), accepted)
+        assertTrue(glides.isEmpty())
+    }
+
+    @Test fun prolongedOrLongDistanceOverlappingDragsStillCancel() = send {
+        for ((destination, moveDelay) in listOf('u' to 80L, 'i' to 300L)) {
+            val y = finger(0, 'y')
+            val o = finger(1, 'o')
+            val drag = finger(1, destination)
+            event(MotionEvent.ACTION_DOWN, y)
+            event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), y, o, elapsedMillis = 36L)
+            event(pointerAction(MotionEvent.ACTION_POINTER_UP, 0), y, o, elapsedMillis = 25L)
+            event(MotionEvent.ACTION_MOVE, drag, elapsedMillis = moveDelay)
+            event(MotionEvent.ACTION_UP, drag, elapsedMillis = 35L)
+        }
+    }.also { assertEquals("yy", output.toString()) }
+
+    @Test fun aGapContactKeepsSpaceAndBackspaceReachableToTheOtherThumb() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted))
+        send {
+            val gap = finger(0, 'a', columnFraction = -.06f)
+            val space = controlFinger(1, "Space")
+            val backspace = controlFinger(1, "Backspace")
+            event(MotionEvent.ACTION_DOWN, gap)
+            event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), gap, space)
+            event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), gap, space)
+            event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), gap, backspace)
+            event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), gap, backspace)
+        }
+        assertEquals("", output.toString())
+        send { event(MotionEvent.ACTION_UP, finger(0, 'a', columnFraction = -.06f)) }
+        assertEquals("a ⌫", output.toString())
+        assertEquals(listOf("a"), accepted)
+    }
+
     @Test fun spaceReleasedFirstStillFollowsAnEarlierLetter() {
         send {
             val h = finger(7, 'h')
@@ -221,6 +414,54 @@ class KeyboardGridTouchTest {
         assertEquals("h ", output.toString())
     }
 
+    @Test fun aCompletedSpaceDoesNotDependOnTheNextGesturesCancel() = send {
+        val space = controlFinger(0, "Space")
+        val next = finger(0, 'y')
+        event(MotionEvent.ACTION_DOWN, space)
+        event(MotionEvent.ACTION_UP, space)
+        event(MotionEvent.ACTION_DOWN, next, elapsedMillis = 0L)
+        event(MotionEvent.ACTION_CANCEL, next)
+    }.also { assertEquals(" ", output.toString()) }
+
+    @Test fun overlappingSpaceContactsEachProduceOneTapAndAccessibilityStillClicks() = send {
+        reverseLift(controlFinger(0, "Space", .34f), controlFinger(1, "Space", .66f))
+        assertTrue(controlView("Space").performAccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, null))
+    }.also { assertEquals("   ", output.toString()) }
+
+    @Test fun draggingSpaceMovesTheCursorWithoutAddingASpace() {
+        val directions = mutableListOf<Boolean>()
+        loadGrid(moveCursor = { directions.add(it) })
+        send {
+            val first = controlFinger(0, "Space", .2f)
+            val last = controlFinger(0, "Space", .8f)
+            event(MotionEvent.ACTION_DOWN, first)
+            event(MotionEvent.ACTION_MOVE, last)
+            event(MotionEvent.ACTION_UP, last)
+        }
+        assertEquals("", output.toString())
+        assertTrue(directions.isNotEmpty() && directions.all { it })
+    }
+
+    @Test fun holdingSpaceOpensLanguageSelectionWithoutAddingASpace() {
+        val held = CountDownLatch(1)
+        loadGrid(chooseLanguage = { held.countDown() })
+        send { event(MotionEvent.ACTION_DOWN, controlFinger(0, "Space")) }
+        assertTrue(held.await(2, TimeUnit.SECONDS))
+        send { event(MotionEvent.ACTION_UP, controlFinger(0, "Space")) }
+        assertEquals("", output.toString())
+    }
+
+    @Test fun backspaceHoldStartsAndStopsRepeatWithoutAddingATap() {
+        val started = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        loadGrid(repeatStarted = { started.countDown() }, repeatStopped = { stopped.countDown() })
+        send { event(MotionEvent.ACTION_DOWN, controlFinger(0, "Backspace")) }
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        send { event(MotionEvent.ACTION_UP, controlFinger(0, "Backspace")) }
+        assertTrue(stopped.await(2, TimeUnit.SECONDS))
+        assertEquals("", output.toString())
+    }
+
     @Test fun backspaceHeldFirstRunsBeforeALetterReleasedFirst() {
         send {
             val delete = controlFinger(7, "Backspace")
@@ -232,6 +473,64 @@ class KeyboardGridTouchTest {
         assertEquals("", output.toString())
         send { event(MotionEvent.ACTION_UP, controlFinger(7, "Backspace")) }
         assertEquals("⌫h", output.toString())
+    }
+
+    @Test fun punctuationAndEnterStayAfterAnEarlierLetterWhenLiftedFirst() {
+        for ((letter, key) in listOf('h' to "Comma", 'i' to "Period", 'j' to "Enter")) {
+            val before = output.toString()
+            send { liftSecondFirst(finger(0, letter), controlFinger(1, key)) }
+            assertEquals(before, output.toString())
+            send { event(MotionEvent.ACTION_UP, finger(0, letter)) }
+        }
+        assertEquals("h,i.j\n", output.toString())
+    }
+
+    @Test fun alphabetShiftAppliesBeforeAnOverlappingLetterLiftedFirst() {
+        loadGrid(shifted = { assertTrue(keyboard.updateAlphabetCase(grid, uppercase = true)) }, typed = {
+            if (output.length == 1) assertTrue(keyboard.updateAlphabetCase(grid, uppercase = false))
+        })
+        send {
+            reverseLift(controlFinger(0, "Shift. Double tap for caps lock."), finger(1, 'h'))
+            reverseLift(finger(0, 'e'), finger(1, 'y'))
+        }
+        assertEquals("Hey", output.toString())
+    }
+
+    @Test fun numericLayersPreserveOverlappingDigitsAndSameKeyRepeats() {
+        for ((layer, restricted) in listOf(KeyLayer.Numbers to false, KeyLayer.Alphabet to true)) {
+            val accepted = mutableListOf<String>()
+            loadGrid(state = TypingState(TypingLanguage.English, layer), traits = EditorTraits(numeric = restricted),
+                touchPolicy = trackingPolicy(accepted, mapOf("8" to 100)))
+            send {
+                output.clear()
+                reverseLift(controlFinger(0, "7"), controlFinger(1, "8"))
+                reverseLift(controlFinger(0, "7", .34f), controlFinger(1, "7", .66f))
+            }
+            assertEquals("7877", output.toString())
+            assertTrue(accepted.isEmpty())
+        }
+    }
+
+    @Test fun symbolLayerPreservesOverlappingSymbolsAndSameKeyRepeats() {
+        val accepted = mutableListOf<String>()
+        loadGrid(state = TypingState(TypingLanguage.English, KeyLayer.Symbols), touchPolicy = trackingPolicy(accepted))
+        send {
+            reverseLift(finger(0, '@'), finger(1, '#'))
+            reverseLift(finger(0, '!', columnFraction = .34f), finger(1, '!', columnFraction = .66f))
+        }
+        assertEquals("@#!!", output.toString())
+        assertTrue(accepted.isEmpty())
+    }
+
+    private fun reverseLift(first: Finger, second: Finger) {
+        liftSecondFirst(first, second)
+        event(MotionEvent.ACTION_UP, first)
+    }
+
+    private fun liftSecondFirst(first: Finger, second: Finger) {
+        event(MotionEvent.ACTION_DOWN, first)
+        event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), first, second)
+        event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), first, second)
     }
 
     private fun trackingPolicy(accepted: MutableList<String>, prior: Map<String, Int> = emptyMap()): KeyboardTouchPolicy {
@@ -251,16 +550,14 @@ class KeyboardGridTouchTest {
 
     private data class Finger(val id: Int, val x: Float, val y: Float)
 
-    private fun controlFinger(id: Int, name: String): Finger {
-        val body = grid as ViewGroup
-        for (i in 0 until body.childCount) {
-            val row = body.getChildAt(i) as ViewGroup
-            for (j in 0 until row.childCount) {
-                val key = row.getChildAt(j)
-                if (key.contentDescription?.toString() == name) return finger(id, key, .5f, .5f)
-            }
-        }
-        error("Missing key $name")
+    private fun controlFinger(id: Int, name: String, columnFraction: Float = .5f): Finger {
+        return finger(id, controlView(name), .5f, columnFraction)
+    }
+
+    private fun controlView(name: String): View {
+        val matches = ArrayList<View>()
+        grid.findViewsWithText(matches, name, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+        return matches.firstOrNull { it.contentDescription?.toString() == name } ?: error("Missing key $name")
     }
 
     private fun finger(id: Int, letter: Char, rowFraction: Float = .5f, columnFraction: Float = .5f): Finger {
@@ -269,14 +566,16 @@ class KeyboardGridTouchTest {
     }
 
     private fun finger(id: Int, key: View, rowFraction: Float, columnFraction: Float): Finger {
-        val row = key.parent as ViewGroup
-        return Finger(id, row.left + key.left + key.width * columnFraction, row.top + key.top + key.height * rowFraction)
+        val origin = IntArray(2).also(grid::getLocationOnScreen)
+        val keyOrigin = IntArray(2).also(key::getLocationOnScreen)
+        return Finger(id, keyOrigin[0] - origin[0] + key.width * columnFraction,
+            keyOrigin[1] - origin[1] + key.height * rowFraction)
     }
 
     private fun pointerAction(action: Int, index: Int) = action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
 
-    private fun event(action: Int, vararg fingers: Finger) {
-        eventTime = maxOf(SystemClock.uptimeMillis(), eventTime + 8L)
+    private fun event(action: Int, vararg fingers: Finger, elapsedMillis: Long = 8L, stampedTime: Long? = null) {
+        eventTime = stampedTime ?: maxOf(SystemClock.uptimeMillis(), eventTime + elapsedMillis)
         if (action == MotionEvent.ACTION_DOWN) downTime = eventTime
         val properties = fingers.map { finger -> MotionEvent.PointerProperties().apply {
             id = finger.id

@@ -23,6 +23,7 @@ import android.view.inputmethod.InputMethodManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.EditText
+import androidx.core.widget.doAfterTextChanged
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
@@ -94,6 +95,9 @@ open class KeyboardJourneyTest {
         touch("Message to rewrite", bounds(eventually("Playground editor") { field() }))
         touchKey(shiftKey)
         touchKey("H")
+        // A single H can also rank How and He. Use a prefix that identifies the completion.
+        touchKey("e")
+        touchKey("l")
         touchKey("Suggestion Hello")
         eventually("completed Hello and advanced cursor") {
             field()?.let { true.takeIf { _ -> it.text?.toString() == "Hello " && it.textSelectionEnd == 6 } }
@@ -194,6 +198,23 @@ open class KeyboardJourneyTest {
         editedText("hi. ")
     }
 
+    @Test fun sameBoundaryCoordinateProducesTheAndNowInTheEditor() {
+        setupKeyboard()
+        focusPracticeField()
+        val w = settledKeyBounds("w")
+        val e = settledKeyBounds("e")
+        val x = (w.exactCenterX() + 0.48f * (e.exactCenterX() - w.exactCenterX())).toInt()
+        val edge = Rect(x, w.centerY(), x + 1, w.centerY() + 1)
+
+        type("th", physical = true)
+        touch("W/E boundary", edge)
+        editedText("the")
+        touchKey("Space")
+        type("no", physical = true)
+        touch("W/E boundary", edge)
+        editedText("the now")
+    }
+
     @Test fun rapidTapsCorrectMidSentenceContractionAtSpace() {
         setupKeyboard()
         focusPracticeField()
@@ -203,6 +224,90 @@ open class KeyboardJourneyTest {
         editedText("hey I'm ")
         clickKeyboardControl("Backspace")
         editedText("hey im")
+    }
+
+    @Test fun overlappingYouReachesEditorExactlyOncePerContact() {
+        setupKeyboard(autocorrect = false)
+        focusPracticeField()
+        val frames = listOf("y", "o", "u", "i", "Space").associateWith(::settledKeyBounds)
+        val seen = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            val field = checkNotNull(activity.window.decorView.practiceField())
+            field.doAfterTextChanged { text -> seen.add(text.toString()) }
+        }
+        val intended = StringBuilder()
+        val progress = mutableListOf<String>()
+        val pitch = frames.getValue("o").exactCenterX() - frames.getValue("i").exactCenterX()
+        repeat(32) { trial ->
+            val start = SystemClock.uptimeMillis()
+            val stride = if (trial % 2 == 0) 12L else 23L
+            val oLanding = if (trial % 4 < 2) 0f else -0.35f * pitch
+            val oSlide = if (trial % 4 == 1 || trial % 4 == 2) -0.96f * pitch else oLanding
+            val uSlide = if (trial % 4 == 3) 0.96f * pitch else 0f
+            val active = linkedMapOf<Int, Pair<String, Float>>()
+            fun event(tick: Int, action: Int, id: Int, key: String, dx: Float = 0f) {
+                active[id] = key to dx
+                val index = active.keys.indexOf(id)
+                val props = active.keys.map { pointer ->
+                    MotionEvent.PointerProperties().apply { this.id = pointer; toolType = MotionEvent.TOOL_TYPE_FINGER }
+                }.toTypedArray()
+                val coords = active.values.map { (label, offset) ->
+                    MotionEvent.PointerCoords().apply {
+                        x = frames.getValue(label).exactCenterX() + offset
+                        y = frames.getValue(label).exactCenterY()
+                        pressure = 1f
+                        size = 0.15f
+                    }
+                }.toTypedArray()
+                val indexed = action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_POINTER_DOWN
+                val time = start + tick * stride
+                SystemClock.sleep((time - SystemClock.uptimeMillis()).coerceAtLeast(0))
+                val motion = MotionEvent.obtain(start, time, action or
+                    (if (indexed) index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT else 0),
+                    props.size, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                try { assertTrue(automation.injectInputEvent(motion, false)) } finally { motion.recycle() }
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) active.remove(id)
+            }
+            event(0, MotionEvent.ACTION_DOWN, 0, "y")
+            event(1, MotionEvent.ACTION_POINTER_DOWN, 1, "o", oLanding)
+            event(2, MotionEvent.ACTION_POINTER_UP, 0, "y")
+            event(3, MotionEvent.ACTION_MOVE, 1, "o", oSlide)
+            event(4, MotionEvent.ACTION_POINTER_DOWN, 0, "u")
+            if (uSlide != 0f) event(5, MotionEvent.ACTION_MOVE, 0, "u", uSlide)
+            if (trial % 2 == 0) {
+                event(5, MotionEvent.ACTION_POINTER_UP, 0, "u", uSlide)
+                event(6, MotionEvent.ACTION_UP, 1, "o", oSlide)
+            } else {
+                event(5, MotionEvent.ACTION_POINTER_UP, 1, "o", oSlide)
+                event(6, MotionEvent.ACTION_UP, 0, "u", uSlide)
+            }
+            for (c in "you ") progress.add(intended.append(c).toString())
+            touch("Space", frames.getValue("Space"), settle = false)
+        }
+        // Allow the final IME transaction to reach the synthetic editor before taking the snapshot.
+        instrumentation.waitForIdleSync()
+        var actual = emptyList<String>()
+        instrumentation.runOnMainSync { actual = seen.toList() }
+        val textChanges = actual.filterIndexed { index, value -> index == 0 || value != actual[index - 1] }
+        val mismatch = progress.indices.firstOrNull { progress[it] != textChanges.getOrNull(it) }
+        val sample = mismatch?.let { textChanges.drop((it - 1).coerceAtLeast(0)).take(4).map { value -> value.takeLast(10) } }
+        assertEquals("First mismatching synthetic editor update $mismatch, nearby editor suffixes $sample",
+            intended.toString(), practiceText())
+        assertEquals("Every synthetic editor update, including intermediate letters", progress, textChanges)
+    }
+
+    @Test fun contextualYouCorrectionCommitsOnSpaceAndCanBeUndone() {
+        setupKeyboard()
+        focusPracticeField()
+        val frames = listOf("a", "r", "e", "y", "u", "Space").associateWith(::settledKeyBounds)
+        for (label in listOf("a", "r", "e", "Space", "y", "u", "u")) {
+            touch(label, frames.getValue(label), settle = false)
+        }
+        editedText("are yuu")
+        touch("Space", frames.getValue("Space"))
+        editedText("are you ")
+        touchKey("Backspace")
+        editedText("are yuu")
     }
 
     @Test fun glideWritesAWordAndCanBeUndone() {
@@ -514,7 +619,7 @@ open class KeyboardJourneyTest {
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
     }
 
-    protected fun setupKeyboard() {
+    protected fun setupKeyboard(autocorrect: Boolean = true) {
         assumeTrue("requires an isolated Android 35 or newer emulator", Build.HARDWARE.contains("ranchu") && Build.VERSION.SDK_INT >= 35)
         val flags = automation.serviceInfo
         flags.flags = flags.flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -524,7 +629,7 @@ open class KeyboardJourneyTest {
         instrumentation.runOnMainSync {
             LocalSettings(context).apply {
                 typingLanguage = startingLanguage ?: TypingLanguage.English
-                correction = true
+                correction = autocorrect
                 suggestions = true
                 spaceAfterSuggestion = true
                 automaticSpacing = true

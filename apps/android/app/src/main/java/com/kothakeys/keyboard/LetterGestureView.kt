@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.InputDevice
@@ -13,9 +14,10 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityManager
 import android.widget.LinearLayout
+import kotlin.math.abs
 import kotlin.math.hypot
 
-/** Tracks physical letter taps by pointer while standard views handle controls and accessibility. */
+/** Orders physical key taps while retaining the standard view actions for accessibility. */
 internal class LetterGestureView(
     context: Context, private val allowGlide: Boolean, private val trail: Boolean, accent: Int,
     private val tapHint: ((Char?) -> Unit)?, private val commit: (List<GlidePoint>) -> Unit,
@@ -32,23 +34,45 @@ internal class LetterGestureView(
         }
     }
 
+    private class KeyLayout(val hits: List<KeyHit>) {
+        val geometry = hits.map(KeyHit::geometry)
+    }
+
     private enum class Result { Pending, Tap, LongPress, Discarded }
 
-    private sealed interface Contact {
-        val ready: Boolean
-    }
-
-    private class Press(val key: KeyHit, val native: KeyHit?, val x: Float, val y: Float) : Contact {
+    private class Press(
+        val contactKey: KeyHit, val native: KeyHit?, val x: Float, val y: Float, val layout: KeyLayout?,
+        val downTime: Long,
+    ) {
         var result = Result.Pending
         var timeout: Runnable? = null
-        val contactKey get() = native ?: key
-        override val ready get() = result != Result.Pending
+        var overlappedLetter = false
+        var usedOverlapSlop = false
+        var ended = false
+        var cursorDrag: CursorDrag? = null
+        val ready get() = result != Result.Pending
     }
 
-    private class NativeTap(val key: View) : Contact {
-        override var ready = false
-        var canceled = false
-        var action: (() -> Unit)? = null
+    private class CursorDrag(private val step: Int, private val move: (Boolean) -> Unit) {
+        private var origin = 0f
+        var moved = false
+            private set
+
+        fun start(x: Float) {
+            origin = x
+            moved = false
+        }
+
+        fun update(x: Float, beforeMoving: () -> Unit): Boolean {
+            val steps = ((x - origin) / step).toInt().coerceIn(-6, 6)
+            if (steps != 0) {
+                beforeMoving()
+                repeat(abs(steps)) { move(steps > 0) }
+                origin = x
+                moved = true
+            }
+            return moved
+        }
     }
 
     var uppercase = false
@@ -58,14 +82,15 @@ internal class LetterGestureView(
     private val handler = Handler(Looper.getMainLooper())
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val letterLabels = linkedMapOf<View, String>()
-    private val orderedControls = mutableSetOf<View>()
-    private var keys = emptyList<KeyHit>()
-    private var geometry = emptyList<TouchKey>()
+    private val literalKeys = mutableSetOf<View>()
+    private val cursorDrags = mutableMapOf<View, () -> CursorDrag>()
+    private val repeatStops = mutableMapOf<View, () -> Unit>()
+    private var keyLayout = KeyLayout(emptyList())
+    private var literalHits = emptyList<KeyHit>()
     private val active = mutableMapOf<Int, Press>()
-    private val activeControls = mutableMapOf<Int, NativeTap>()
-    private val releasedControls = ArrayDeque<NativeTap>()
-    private val ordered = ArrayDeque<Contact>()
-    private var routeLetters = false
+    private var repeatOwner: Press? = null
+    private val ordered = ArrayDeque<Press>()
+    private var routeKeys = false
 
     private val path = Path()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -84,40 +109,72 @@ internal class LetterGestureView(
         isMotionEventSplittingEnabled = true
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     fun registerLetter(key: View, label: String) {
         letterLabels[key] = label
-        // Retain the native touch target so another finger can still reach a control.
-        key.setOnTouchListener { _, _ -> routeLetters }
+        keepTouchTarget(key)
     }
 
-    fun registerControl(key: View, click: () -> Unit) {
-        orderedControls.add(key)
-        key.setOnClickListener {
-            val released = releasedControls.firstOrNull { it.key === key }
-            if (released == null) {
-                click()
-            } else {
-                releasedControls.remove(released)
-                if (!released.canceled) released.action = click
-                released.ready = true
-                drain()
+    fun registerLiteral(key: View) = registerLiteral(key, nativeTouch = null)
+
+    private fun registerLiteral(key: View, nativeTouch: View.OnTouchListener?) {
+        literalKeys.add(key)
+        keepTouchTarget(key, nativeTouch)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun keepTouchTarget(key: View, nativeTouch: View.OnTouchListener? = null) {
+        // Retain the native touch target so another finger can still reach a control.
+        key.setOnTouchListener { view, event -> routeKeys || nativeTouch?.onTouch(view, event) == true }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    fun registerLetterGap(spacer: View) {
+        // Keep a child touch target for accepted edge taps so other pointers can reach native controls.
+        spacer.setOnTouchListener { _, event ->
+            routeKeys && (event.actionMasked != MotionEvent.ACTION_DOWN || event.getPointerId(0) in active)
+        }
+    }
+
+    fun registerCursorControl(key: View, step: Int, move: (Boolean) -> Unit) {
+        cursorDrags[key] = { CursorDrag(step, move) }
+        val nativeDrag = CursorDrag(step, move)
+        registerLiteral(key) { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { nativeDrag.start(event.x); false }
+                MotionEvent.ACTION_MOVE -> nativeDrag.update(event.x, view::cancelLongPress)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (nativeDrag.moved) view.isPressed = false
+                    nativeDrag.moved
+                }
+                else -> false
             }
+        }
+    }
+
+    fun registerRepeatingControl(key: View, stop: () -> Unit) {
+        repeatStops[key] = stop
+        registerLiteral(key) { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) stop()
+            false
         }
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        keys = letterLabels.map { (key, label) ->
-            val row = key.parent as LinearLayout
-            KeyHit(key, TouchKey(label, row.left + key.left + key.width / 2f,
-                row.top + key.top + key.height / 2f, key.width.toFloat(), key.height.toFloat()))
-        }
-        geometry = keys.map(KeyHit::geometry)
+        keyLayout = KeyLayout(letterLabels.map { (key, label) -> keyHit(key, label) })
+        literalHits = literalKeys.map { keyHit(it) }
+        val geometry = keyLayout.geometry
         glideOrigin = geometry.firstOrNull { it.label == "q" }
         val q = glideOrigin ?: return
         pitch = ((geometry.firstOrNull { it.label == "w" }?.x ?: q.x) - q.x).coerceAtLeast(1f)
         rowHeight = ((geometry.firstOrNull { it.label == "a" }?.y ?: q.y) - q.y).coerceAtLeast(1f)
+    }
+
+    private fun keyHit(key: View, label: String = ""): KeyHit {
+        val bounds = Rect(0, 0, key.width, key.height)
+        offsetDescendantRectToMyCoords(key, bounds)
+        return KeyHit(key, TouchKey(label, bounds.exactCenterX(), bounds.exactCenterY(),
+            bounds.width().toFloat(), bounds.height().toFloat()))
     }
 
     private fun controlAt(x: Float, y: Float): View? {
@@ -134,37 +191,38 @@ internal class LetterGestureView(
         return null
     }
 
-    private fun hit(x: Float, y: Float): Press? {
+    private fun hit(x: Float, y: Float, time: Long): Press? {
+        literalHits.firstOrNull { it.contains(x, y) }?.let { return Press(it, it, x, y, layout = null, downTime = time) }
+        val layout = keyLayout
+        val keys = layout.hits
         val native = keys.firstOrNull { it.contains(x, y) }
-        val policy = touchPolicy ?: return native?.let { Press(it, it, x, y) }
         val baseline = native ?: run {
-            if (controlAt(x, y) != null) return null
+            if (touchPolicy == null || controlAt(x, y) != null) return null
             keys.filter { it.contains(x, y, extraFraction = .12f) }
                 .minByOrNull { distance(it.geometry, x, y) } ?: return null
         }
-        val label = policy.resolve(x, y, geometry)
-        val selected = keys.firstOrNull { it.geometry.label == label && it.contains(x, y, extraFraction = .3f) }
-            ?: baseline
-        return Press(selected, native, x, y)
+        return Press(baseline, native, x, y, layout, time)
     }
 
     private fun startPress(event: MotionEvent, index: Int): Press? {
         val x = event.getX(index)
         val y = event.getY(index)
         val id = event.getPointerId(index)
-        val press = hit(x, y) ?: run {
-            val key = controlAt(x, y)
-            if (key != null && key in orderedControls) {
-                val contact = NativeTap(key)
-                activeControls[id] = contact
-                ordered.addLast(contact)
+        val press = hit(x, y, event.eventTime) ?: return null
+        val key = press.contactKey
+        if (press.layout != null) {
+            for (previous in active.values) {
+                if (previous.layout != null && previous.result == Result.Pending &&
+                    press.downTime - previous.downTime in 0..OVERLAPPING_TAP_WINDOW) {
+                    previous.overlappedLetter = true
+                    press.overlappedLetter = true
+                }
             }
-            return null
         }
-        val key = press.key
         active[id] = press
         ordered.addLast(press)
         val view = key.view
+        press.cursorDrag = cursorDrags[view]?.invoke()?.apply { start(x) }
         view.drawableHotspotChanged(x - key.geometry.x + key.geometry.width / 2f,
             y - key.geometry.y + key.geometry.height / 2f)
         view.isPressed = true
@@ -176,42 +234,92 @@ internal class LetterGestureView(
                 }
             }
             press.timeout = timeout
-            handler.postAtTime(timeout, event.eventTime + ViewConfiguration.getLongPressTimeout())
+            // A backlogged DOWN can arrive after its physical tap has already ended.
+            // Allow the pending UP to reach the view before interpreting the contact as a hold.
+            handler.postDelayed(timeout, ViewConfiguration.getLongPressTimeout().toLong())
         }
         return press
+    }
+
+    private fun acceptsTapPosition(press: Press, x: Float, y: Float, time: Long): Boolean {
+        val customControl = press.cursorDrag != null || press.contactKey.view in repeatStops
+        val extra = if (customControl) 0f else .3f
+        val inOrdinarySlop = press.contactKey.contains(x, y, extraFraction = extra, slop = touchSlop)
+        if (inOrdinarySlop && !press.usedOverlapSlop) return true
+        if (!press.overlappedLetter || time - press.downTime !in 0..OVERLAPPING_TAP_WINDOW) return false
+        if (inOrdinarySlop) return true
+        val key = press.native?.geometry ?: return false
+        val interiorStart = abs(press.x - key.x) <= .45f * key.width && abs(press.y - key.y) <= .35f * key.height
+        val inNeighborReach = abs(x - press.x) <= 1.10f * key.width && abs(y - key.y) <= .50f * key.height
+        if (!interiorStart || !inNeighborReach) return false
+
+        // A short overlapping tap may slide toward its neighbor. Leaving the usual slop still ends the hold.
+        press.usedOverlapSlop = true
+        press.timeout?.let(handler::removeCallbacks)
+        press.timeout = null
+        return true
     }
 
     private fun resolve(press: Press, result: Result) {
         if (press.result != Result.Pending) return
         press.result = result
         press.timeout?.let(handler::removeCallbacks)
-        press.key.view.isPressed = active.values.any { it.key.view === press.key.view && it.result == Result.Pending }
-    }
-
-    private fun drain() {
-        while (ordered.isNotEmpty() && ordered.first().ready) {
-            when (val contact = ordered.removeFirst()) {
-                is NativeTap -> contact.action?.invoke()
-                is Press -> dispatchPress(contact)
-            }
+        press.contactKey.view.isPressed = active.values.any {
+            it.contactKey.view === press.contactKey.view && it.result == Result.Pending
         }
     }
 
+    private fun finishPress(press: Press) {
+        press.ended = true
+        if (repeatOwner !== press) return
+        repeatOwner = null
+        repeatStops[press.contactKey.view]?.invoke()
+    }
+
+    private fun drain() {
+        while (ordered.firstOrNull()?.ready == true) dispatchPress(ordered.removeFirst())
+    }
+
     private fun dispatchPress(press: Press) {
-        val view = press.key.view
-        if (!view.isEnabled) return
         when (press.result) {
             Result.Tap -> {
-                tapHint?.invoke(if (press.native === press.key) nearbyLetter(press) else null)
-                if (view.performClick()) touchPolicy?.accepted(press.x, press.y, press.key.geometry)
+                val layout = press.layout
+                if (layout == null) {
+                    if (press.contactKey.view.isEnabled) press.contactKey.view.performClick()
+                    return
+                }
+                // Earlier contacts may have changed the prefix, even if this thumb already lifted.
+                val label = touchPolicy?.resolve(press.x, press.y, layout.geometry)
+                val key = layout.hits.firstOrNull {
+                    it.geometry.label == label && it.contains(press.x, press.y, extraFraction = .3f)
+                } ?: press.contactKey
+                if (!key.view.isEnabled) return
+                tapHint?.invoke(if (press.native === key) nearbyLetter(press, key.geometry, layout.geometry) else null)
+                if (key.view.performClick()) touchPolicy?.accepted(press.x, press.y, key.geometry)
             }
-            Result.LongPress -> press.native?.view?.performLongClick()
+            Result.LongPress -> dispatchLongPress(press)
             else -> Unit
         }
     }
 
-    private fun nearbyLetter(press: Press): Char? {
-        val origin = press.key.geometry
+    private fun dispatchLongPress(press: Press) {
+        val key = press.native?.view?.takeIf { it.isEnabled } ?: return
+        val stop = repeatStops[key]
+        if (stop == null) {
+            key.performLongClick()
+            return
+        }
+        if (repeatOwner != null) return
+        val ended = press.ended
+        if (!ended) repeatOwner = press
+        if (!key.performLongClick()) {
+            if (repeatOwner === press) repeatOwner = null
+        } else if (ended) {
+            stop()
+        }
+    }
+
+    private fun nearbyLetter(press: Press, origin: TouchKey, geometry: List<TouchKey>): Char? {
         if (distance(origin, press.x, press.y) <= .30) return null
         return geometry.asSequence().filter { it != origin }
             .minByOrNull { distance(it, press.x, press.y) }?.takeIf { distance(it, press.x, press.y) < .77 }
@@ -273,10 +381,11 @@ internal class LetterGestureView(
     }
 
     private fun clearPresses() {
-        active.values.forEach { resolve(it, Result.Discarded) }
+        active.values.forEach { press ->
+            finishPress(press)
+            resolve(press, Result.Discarded)
+        }
         active.clear()
-        activeControls.clear()
-        releasedControls.forEach { it.canceled = true }
         ordered.clear()
         resetGlide()
     }
@@ -285,19 +394,18 @@ internal class LetterGestureView(
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (!onFilterTouchEventForSecurity(event)) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            if (active.isNotEmpty() || activeControls.isNotEmpty()) clearPresses() else resetGlide()
-            routeLetters = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
+            if (active.isNotEmpty()) clearPresses() else resetGlide()
+            routeKeys = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) &&
                 accessibility?.isTouchExplorationEnabled != true
         }
-        if (!routeLetters) return super.dispatchTouchEvent(event)
+        if (!routeKeys) return super.dispatchTouchEvent(event)
 
         val hadPress = active.isNotEmpty()
         val actionIndex = event.actionIndex
         var glideResult: List<GlidePoint>? = null
-        var releasedControl: NativeTap? = null
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (startPress(event, actionIndex) != null && allowGlide && glideOrigin != null) {
+                if (startPress(event, actionIndex)?.layout != null && allowGlide && glideOrigin != null) {
                     glidePointer = event.getPointerId(actionIndex)
                     append(event.x, event.y)
                 }
@@ -310,8 +418,16 @@ internal class LetterGestureView(
                 updateGlide(event, moving = true)
                 active.forEach { (id, press) ->
                     val index = event.findPointerIndex(id)
-                    if (index >= 0 && !press.contactKey.contains(event.getX(index), event.getY(index), .3f, touchSlop)) {
-                        resolve(press, Result.Discarded)
+                    if (index >= 0) {
+                        val x = event.getX(index)
+                        val y = event.getY(index)
+                        val drag = press.cursorDrag
+                        if (drag != null && (press.result == Result.Pending || drag.moved)) {
+                            drag.update(x) { resolve(press, Result.Discarded) }
+                        }
+                        if (press.result == Result.Pending && !acceptsTapPosition(press, x, y, event.eventTime)) {
+                            resolve(press, Result.Discarded)
+                        }
                     }
                 }
             }
@@ -323,31 +439,23 @@ internal class LetterGestureView(
                 }
                 val id = event.getPointerId(actionIndex)
                 active.remove(id)?.let { press ->
-                    val inside = press.contactKey.contains(event.getX(actionIndex), event.getY(actionIndex), .3f, touchSlop)
-                    resolve(press, if (inside) Result.Tap else Result.Discarded)
+                    finishPress(press)
+                    if (press.result == Result.Pending) {
+                        val inside = acceptsTapPosition(press, event.getX(actionIndex), event.getY(actionIndex), event.eventTime)
+                        resolve(press, if (inside) Result.Tap else Result.Discarded)
+                    }
                 }
-                releasedControl = activeControls.remove(id)
-                releasedControl?.let(releasedControls::addLast)
             }
             MotionEvent.ACTION_CANCEL -> clearPresses()
         }
         val handledByChildren = super.dispatchTouchEvent(event)
-        releasedControl?.let { released ->
-            // View posts its click from UP. A drag or long press posts no tap.
-            handler.post {
-                if (releasedControls.remove(released)) {
-                    released.ready = true
-                    drain()
-                }
-            }
-        }
         drain()
         glideResult?.let(commit)
         return handledByChildren || hadPress || active.isNotEmpty()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
-        (routeLetters && active.isNotEmpty()) || super.onTouchEvent(event)
+        (routeKeys && active.isNotEmpty()) || super.onTouchEvent(event)
 
     override fun onDetachedFromWindow() {
         clearPresses()
@@ -357,5 +465,9 @@ internal class LetterGestureView(
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (swiping && trail) canvas.drawPath(path, paint)
+    }
+
+    private companion object {
+        const val OVERLAPPING_TAP_WINDOW = 200L
     }
 }

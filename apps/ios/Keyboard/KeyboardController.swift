@@ -1256,7 +1256,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     "s": ["ß", "ś", "š"], "u": ["ù", "ú", "û", "ü", "ū"],
     "y": ["ÿ", "ý"], "z": ["ź", "ż", "ž"],
     "£": ["$", "€", "৳", "¥", "¢"], "$": ["£", "€", "৳", "¥", "¢"],
-    "-": ["–", "—"], ".": ["…"], "'": ["’", "‘"],
+    "-": ["–", "—"], "•": ["…"], "'": ["’", "‘"],
     "\"": ["“", "”", "«", "»"], "?": ["¿"], "!": ["¡"],
   ]
 
@@ -1268,11 +1268,25 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     let key = DeckKey(displayed, kind: .letter)
     installAction(on: key) { [weak self] key in
       guard let self else { return }
-      let selected = self.resolveTouch(on: key, original: text)
+      let selected = key.committedPress?.punctuation ?? self.resolveTouch(on: key, original: text)
       self.insert(followsShift && self.uppercasesLatinKeys ? selected.uppercased() : selected)
     }
     if !sensitive { key.installPreview(in: view, text: displayed) }
-    configureAlternates(of: key, displayed, additional: alternate, installGesture: true)
+    if [".", "।"].contains(text) && !sensitive {
+      key.quickPunctuation = QuickPunctuation(key: key, host: view)
+      key.orderedTaps = orderedTaps
+      key.accessibilityHint = "Hold and slide for punctuation"
+      key.accessibilityCustomActions = zip(QuickPunctuation.rows.joined(), QuickPunctuation.spokenNames).map { symbol, name in
+        UIAccessibilityCustomAction(name: name) { [weak self, weak key] _ in
+          guard let self, key?.window != nil, self.isInputVisible, !self.sensitive,
+            self.document == documentID(self.proxy) else { return false }
+          self.insert(symbol)
+          return true
+        }
+      }
+    } else {
+      configureAlternates(of: key, displayed, additional: alternate, installGesture: true)
+    }
     if followsShift {
       latinKeys.append((key, text, alternate))
     }
@@ -1625,7 +1639,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       let width = third / (globe ? 3 : 2)
       leading = [
         (button("ABC") { self.setPage(0) }, width),
-        (button(decimal) { self.insert(decimal) }, width),
+        (decimal == "." ? character(".") : button(decimal) { self.insert(decimal) }, width),
       ]
     } else if proxy.keyboardType == .decimalPad {
       leading = [(button(decimal) { self.insert(decimal) }, globe ? third / 2 : third)]
@@ -1752,7 +1766,11 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     } else {
       bottom = [(mode, 1.25), (emojiOrLanguage, 1.25)]
       if extraGlobe { bottom.append((systemSwitchKey(), 1.1)) }
-      bottom += [(space, extraGlobe ? 3.9 : 5), (enterKey(), 2.5)]
+      if page == 0 {
+        bottom += [(space, extraGlobe ? 3.25 : 4.35), (character("."), 1), (enterKey(), 2.15)]
+      } else {
+        bottom += [(space, extraGlobe ? 3.9 : 5), (enterKey(), 2.5)]
+      }
     }
     lane(bottom, in: keys, typing: true)
   }

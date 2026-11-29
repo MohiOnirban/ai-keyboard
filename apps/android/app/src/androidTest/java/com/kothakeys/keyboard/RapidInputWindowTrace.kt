@@ -66,19 +66,20 @@ internal class RapidInputWindowTrace private constructor(private val window: Win
 
     companion object {
         fun attach(): RapidInputWindowTrace {
-            val grid = WindowInspector.getGlobalWindowViews().asSequence()
-                .filter { (it.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD }
-                .firstNotNullOfOrNull { it.findGrid() } ?: error("No live test IME window")
-            val ime = grid.context as KothaIme
+            val ime = checkNotNull(liveTestKeyboardGrid()).context as KothaIme
             return RapidInputWindowTrace(checkNotNull(ime.window.window))
         }
-
-        private fun View.findGrid(): LetterGestureView? {
-            if (this is LetterGestureView) return this
-            if (this is ViewGroup) for (index in 0 until childCount) {
-                getChildAt(index).findGrid()?.let { return it }
-            }
-            return null
-        }
     }
+}
+
+internal fun liveTestKeyboardGrid(): LetterGestureView? = WindowInspector.getGlobalWindowViews().asSequence()
+    .filter { (it.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD }
+    .firstNotNullOfOrNull { it.findGrid() }
+
+private fun View.findGrid(): LetterGestureView? {
+    if (this is LetterGestureView) return this
+    if (this is ViewGroup) for (index in 0 until childCount) {
+        getChildAt(index).findGrid()?.let { return it }
+    }
+    return null
 }

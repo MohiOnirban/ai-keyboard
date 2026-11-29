@@ -180,6 +180,7 @@ class KothaIme : InputMethodService() {
         visibleSuggestions = null
         return views.vertical().apply {
             layout = this
+            id = R.id.keyboard_surface
             val side = views.dp(2)
             val top = views.dp(2)
             val bottom = views.dp(4)
@@ -234,6 +235,7 @@ class KothaIme : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        (body?.getChildAt(0) as? LetterGestureView)?.clearPresses()
         stopRepeat()
         settings.flushTouchCalibration()
         coldBoundary = null
@@ -251,6 +253,7 @@ class KothaIme : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        (body?.getChildAt(0) as? LetterGestureView)?.clearPresses()
         if (content == ContentMode.Voice) returnToTyping()
         super.onWindowHidden()
     }

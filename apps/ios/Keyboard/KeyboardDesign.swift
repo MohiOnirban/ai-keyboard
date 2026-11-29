@@ -71,6 +71,7 @@ final class DeckKey: UIButton {
     let point: CGPoint
     let time: TimeInterval
     var usesTouchDown = false
+    var punctuation: String?
   }
 
   private struct TrackingPress {
@@ -96,6 +97,7 @@ final class DeckKey: UIButton {
   weak var orderedTaps: OrderedKeyTaps? {
     didSet { isMultipleTouchEnabled = orderedTaps != nil }
   }
+  var quickPunctuation: QuickPunctuation?
   private var presses: [ObjectIdentifier: TrackingPress] = [:]
   private(set) var committedPress: Press?
 
@@ -107,10 +109,12 @@ final class DeckKey: UIButton {
     let direct = touches.filter { $0.type == .direct }
     for touch in direct {
       let point = touch.location(in: self)
+      let token = orderedTaps.begin(at: touch.timestamp)
       presses[ObjectIdentifier(touch)] = TrackingPress(
         press: Press(point: point, time: touch.timestamp),
-        token: orderedTaps.begin(at: touch.timestamp),
+        token: token,
         letterRelease: usesLetterReleaseRegion ? releaseRegion(in: self, at: point) : nil)
+      quickPunctuation?.begin(touch, token: token)
     }
     if !direct.isEmpty {
       isHighlighted = true
@@ -124,6 +128,7 @@ final class DeckKey: UIButton {
     let native = touches.filter { touch in
       let id = ObjectIdentifier(touch)
       guard var tracking = presses[id] else { return true }
+      quickPunctuation?.move(touch, from: tracking.press.point)
       if tracking.letterRelease != nil {
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
           tracking.letterRelease?.record(sample.location(in: self))
@@ -158,16 +163,25 @@ final class DeckKey: UIButton {
       guard var tracking = presses.removeValue(forKey: id) else { continue }
       native.remove(touch)
       var press = tracking.press
+      let elapsed = touch.timestamp - press.time
+      let punctuation = quickPunctuation?.end(touch, after: elapsed) ?? .tap
       let end = touch.location(in: self)
-      let quick = touch.timestamp - press.time < 0.4
+      let quick = elapsed < 0.4
       tracking.letterRelease?.record(end)
-      let acceptsLetterTap = tracking.letterRelease?.accepts(after: touch.timestamp - press.time,
+      let acceptsLetterTap = tracking.letterRelease?.accepts(after: elapsed,
         overlapping: tracking.token.overlapped)
       press.usesTouchDown = quick && acceptsLetterTap == true
       let outside = !bounds.contains(end)
       let drifted = tracking.drifted || !nearStart(end, press)
-      if cancelled || acceptsLetterTap == false
-        || (outside && !press.usesTouchDown && (drifted || !quick)) {
+      let rejected: Bool
+      switch punctuation {
+      case .tap: rejected = acceptsLetterTap == false || (outside && !press.usesTouchDown && (drifted || !quick))
+      case .selected(let symbol):
+        press.punctuation = symbol
+        rejected = false
+      case .cancelled: rejected = true
+      }
+      if cancelled || rejected {
         orderedTaps?.finish(tracking.token)
       } else {
         orderedTaps?.finish(tracking.token) { [weak self] in
@@ -260,6 +274,19 @@ final class DeckKey: UIButton {
     bubble.backgroundColor = Deck.key
     bubble.layer.cornerRadius = 7
     bubble.layer.masksToBounds = true
+    if quickPunctuation != nil {
+      let size = min(available.width, height)
+      let edge = min(max(available.minX, keyRect.midX - size / 2), available.maxX - size)
+      bubble.frame = CGRect(x: edge, y: max(available.minY, keyRect.minY - size), width: size, height: size)
+      bubble.layer.cornerRadius = size / 2
+      bubble.backgroundColor = Deck.color(0xD9DFDB, 0x36413D)
+      let more = UILabel(frame: CGRect(x: 0, y: size * 0.64, width: size, height: size * 0.26))
+      more.text = "…"
+      more.font = .systemFont(ofSize: size * 0.19, weight: .semibold)
+      more.textColor = Deck.ink
+      more.textAlignment = .center
+      bubble.addSubview(more)
+    }
     bubble.isUserInteractionEnabled = false
     bubble.isAccessibilityElement = false
     host.addSubview(bubble)
@@ -270,7 +297,7 @@ final class DeckKey: UIButton {
     if committedPress == nil { hidePreview() }
   }
 
-  private func hidePreview() {
+  func hidePreview() {
     preview?.removeFromSuperview()
     preview = nil
   }
@@ -278,6 +305,7 @@ final class DeckKey: UIButton {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil {
+      quickPunctuation?.cancel()
       let abandoned = presses.values.map(\.token)
       presses.removeAll()
       for token in abandoned { orderedTaps?.finish(token) }

@@ -14,12 +14,13 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityManager
 import android.widget.LinearLayout
+import androidx.core.view.ViewCompat
 import kotlin.math.abs
 import kotlin.math.hypot
 
 /** Orders physical key taps while retaining the standard view actions for accessibility. */
 internal class LetterGestureView(
-    context: Context, private val allowGlide: Boolean, private val trail: Boolean, accent: Int,
+    context: Context, private val allowGlide: Boolean, private val trail: Boolean, private val colors: KeyboardColors,
     private val tapHint: ((Char?) -> Unit)?, private val commit: (List<GlidePoint>) -> Unit,
     private val touchPolicy: KeyboardTouchPolicy?,
 ) : LinearLayout(context) {
@@ -46,7 +47,7 @@ internal class LetterGestureView(
         }
     }
 
-    private enum class Result { Pending, Tap, LongPress, Discarded }
+    private enum class Result { Pending, Tap, LongPress, Punctuation, Discarded }
 
     private class Press(
         val contactKey: KeyHit, val native: KeyHit?, val x: Float, val y: Float, val layout: KeyLayout?,
@@ -54,6 +55,7 @@ internal class LetterGestureView(
     ) {
         var result = Result.Pending
         var timeout: Runnable? = null
+        var punctuation: String? = null
         var overlappedLetter = false
         var rolledBeyondSlop = false
         var ended = false
@@ -97,12 +99,18 @@ internal class LetterGestureView(
     private var literalHits = emptyList<KeyHit>()
     private val active = mutableMapOf<Int, Press>()
     private var repeatOwner: Press? = null
+    private var punctuationKey: View? = null
+    private var punctuationMark = "."
+    private var typePunctuation: ((String) -> Unit)? = null
+    private var punctuationOwner: Press? = null
+    var punctuationPalette: QuickPunctuationPalette? = null
+        private set
     private val ordered = ArrayDeque<Press>()
     private var routeKeys = false
 
     private val path = Path()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = accent; alpha = 90; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+        color = colors.accent; alpha = 90; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND; strokeWidth = 7 * resources.displayMetrics.density
     }
     private val points = ArrayList<GlidePoint>()
@@ -124,6 +132,20 @@ internal class LetterGestureView(
     }
 
     fun registerLiteral(key: View) = registerLiteral(key, nativeTouch = null)
+
+    fun registerPunctuation(key: View, mark: String, select: (String) -> Unit) {
+        registerLiteral(key)
+        punctuationKey = key
+        punctuationMark = mark
+        typePunctuation = select
+        // TalkBack and Switch Access can choose marks without a sustained drag.
+        QuickPunctuationPalette.SYMBOLS.forEachIndexed { index, symbol ->
+            ViewCompat.addAccessibilityAction(key, QuickPunctuationPalette.names[index]) { _, _ ->
+                select(symbol.toString())
+                true
+            }
+        }
+    }
 
     private fun registerLiteral(key: View, nativeTouch: View.OnTouchListener?) {
         literalKeys.add(key)
@@ -235,7 +257,13 @@ internal class LetterGestureView(
         view.drawableHotspotChanged(x - key.geometry.x + key.geometry.width / 2f,
             y - key.geometry.y + key.geometry.height / 2f)
         view.isPressed = true
-        if (press.native?.view?.isLongClickable == true) {
+        if (view === punctuationKey && punctuationOwner == null) {
+            punctuationOwner = press
+            punctuationPalette = QuickPunctuationPalette(this, view, colors, punctuationMark)
+            val timeout = Runnable { if (punctuationOwner === press) punctuationPalette?.open() }
+            press.timeout = timeout
+            handler.postDelayed(timeout, QuickPunctuationPalette.holdMillis())
+        } else if (press.native?.view?.isLongClickable == true) {
             val timeout = Runnable {
                 if (press.result == Result.Pending) {
                     resolve(press, Result.LongPress)
@@ -248,6 +276,14 @@ internal class LetterGestureView(
             handler.postDelayed(timeout, ViewConfiguration.getLongPressTimeout().toLong())
         }
         return press
+    }
+
+    private fun closePunctuation(press: Press) {
+        press.timeout?.let(handler::removeCallbacks)
+        press.timeout = null
+        punctuationPalette?.close()
+        punctuationPalette = null
+        punctuationOwner = null
     }
 
     private fun acceptsTapPosition(press: Press, x: Float, y: Float, time: Long): Boolean {
@@ -290,6 +326,7 @@ internal class LetterGestureView(
 
     private fun resolve(press: Press, result: Result) {
         if (press.result != Result.Pending) return
+        if (punctuationOwner === press) closePunctuation(press)
         press.result = result
         press.timeout?.let(handler::removeCallbacks)
         press.contactKey.view.isPressed = active.values.any {
@@ -325,6 +362,7 @@ internal class LetterGestureView(
                 tapHint?.invoke(if (press.native === key) nearbyLetter(press, key.geometry, layout.geometry) else null)
                 if (key.view.performClick()) touchPolicy?.accepted(press.x, press.y, key.geometry)
             }
+            Result.Punctuation -> press.punctuation?.let { typePunctuation?.invoke(it) }
             Result.LongPress -> dispatchLongPress(press)
             else -> Unit
         }
@@ -426,7 +464,7 @@ internal class LetterGestureView(
         invalidate()
     }
 
-    private fun clearPresses() {
+    fun clearPresses() {
         active.values.forEach { press ->
             finishPress(press)
             resolve(press, Result.Discarded)
@@ -466,6 +504,15 @@ internal class LetterGestureView(
                     val index = event.findPointerIndex(id)
                     if (index >= 0) {
                         val x = event.getX(index)
+                        if (punctuationOwner === press) {
+                            val y = event.getY(index)
+                            if (punctuationPalette?.isOpen == true) {
+                                punctuationPalette?.move(x, y)
+                                return@forEach
+                            }
+                            if (abs(x - press.x) > touchSlop || abs(y - press.y) > touchSlop)
+                                closePunctuation(press)
+                        }
                         val drag = press.cursorDrag
                         if (drag != null && (press.result == Result.Pending || drag.moved)) {
                             drag.update(x) { resolve(press, Result.Discarded) }
@@ -485,7 +532,13 @@ internal class LetterGestureView(
                 val id = event.getPointerId(actionIndex)
                 active.remove(id)?.let { press ->
                     finishPress(press)
-                    if (press.result == Result.Pending) {
+                    val palette = punctuationPalette
+                    if (punctuationOwner === press && palette?.isOpen == true &&
+                        event.eventTime - press.downTime >= QuickPunctuationPalette.holdMillis()) {
+                        palette.move(event.getX(actionIndex), event.getY(actionIndex))
+                        press.punctuation = palette.highlighted
+                        resolve(press, if (press.punctuation == null) Result.Discarded else Result.Punctuation)
+                    } else if (press.result == Result.Pending) {
                         val inside = acceptsTapPosition(press, event.getX(actionIndex), event.getY(actionIndex), event.eventTime)
                         resolve(press, if (inside) Result.Tap else Result.Discarded)
                     }

@@ -58,7 +58,7 @@ internal class KeyboardGrid(
 
     private fun deck(assisted: Boolean = false, latinAssistance: Boolean = false) =
         LetterGestureView(views.context, latinAssistance && glideEnabled(), latinAssistance && trailEnabled(),
-            views.colors.accent, touchHint.takeIf { latinAssistance }, glide, touchPolicy.takeIf { assisted })
+            views.colors, touchHint.takeIf { latinAssistance }, glide, touchPolicy.takeIf { assisted })
 
     fun updateAlphabetCase(layout: View, uppercase: Boolean, caps: Boolean = false): Boolean {
         val alphabet = layout as? LetterGestureView ?: return false
@@ -79,7 +79,7 @@ internal class KeyboardGrid(
         addRow(this) {
             function(this, ",", "Comma", 1f, orderedIn = this@apply) { type(",") }
             function(this, "Space", "Space", 6f, orderedIn = this@apply) { type(" ") }
-            function(this, ".", "Period", 1f, orderedIn = this@apply) { type(".") }
+            period(this, this@apply, fontSize = 14f)
             backspace(this, 1f, orderedIn = this@apply)
             enter(this, enterLabel, 1f, this@apply)
         }
@@ -119,7 +119,7 @@ internal class KeyboardGrid(
             }
             space(this, state.language, if (traits.sensitive) 5f else 4f,
                 chooseLanguage = !traits.sensitive && !traits.address && !panelEditing, orderedIn = grid)
-            function(this, ".", "Period", 1f, fontSize = 18f, orderedIn = grid) { type(".") }
+            period(this, grid)
             enter(this, enterLabel, 1.5f, grid)
         }
     }
@@ -137,7 +137,7 @@ internal class KeyboardGrid(
             function(this, ",", "Comma", 0.75f, orderedIn = grid) { type(",") }
             language(this, 1f)
             space(this, state.language, 2.5f, orderedIn = grid)
-            function(this, "।", "Bengali full stop", 0.75f, orderedIn = grid) { type("।") }
+            period(this, grid, value = "।", description = "Bengali full stop", weight = .75f, fontSize = 14f)
             backspace(this, 1.2f, orderedIn = grid)
             enter(this, enterLabel, 1.35f, grid)
         }
@@ -161,7 +161,7 @@ internal class KeyboardGrid(
             views.gridItem(this, views.typingIcon(ToolbarIcon.Numbers, function = false,
                 action = { layer(KeyLayer.Numbers) }))
             space(this, state.language, 4f, orderedIn = grid)
-            function(this, ".", "Period", 1f, fontSize = 18f, orderedIn = grid) { type(".") }
+            period(this, grid)
             enter(this, enterLabel, 1.5f, grid)
         }
     }
@@ -201,7 +201,7 @@ internal class KeyboardGrid(
             function(this, "!?#", "Symbol layout", 1.19f) { layer(KeyLayer.Symbols) }
             digit(this, grid, "0", weight = 2.38f, fontSize = 28f)
             numericOperator(this, grid, "=", 1.2f)
-            numericOperator(this, grid, ".", 1.18f)
+            period(this, grid, description = "Decimal point", weight = 1.18f)
             enter(this, enterLabel, 1.43f, grid)
         }
     }
@@ -268,6 +268,15 @@ internal class KeyboardGrid(
             spec.alternate?.let { alternate -> setOnLongClickListener { type(alternate); true } }
             if (alphabet) grid.registerLetter(this, spec.text) else grid.registerLiteral(this)
         })
+    }
+
+    private fun period(
+        row: LinearLayout, grid: LetterGestureView, value: String = ".", description: String = "Period",
+        weight: Float = 1f, fontSize: Float = 18f,
+    ) {
+        val key = views.key(value, description, function = true, fontSize = fontSize, face = TypingKeyFace.Regular) { type(value) }
+        grid.registerPunctuation(key, value, type)
+        views.gridItem(row, key, weight)
     }
 
     private fun punctuation(row: LinearLayout, traits: EditorTraits, weight: Float, grid: LetterGestureView) {

@@ -665,6 +665,70 @@ class KeyboardGridTouchTest {
         assertEquals("h,i.j\n", output.toString())
     }
 
+    @Test fun shortPeriodContactPreviewsAndCanAbortBeforeTheHoldOpens() {
+        send {
+            val period = controlFinger(0, "Period")
+            val deck = grid as LetterGestureView
+            event(MotionEvent.ACTION_DOWN, period)
+            assertEquals(false, deck.punctuationPalette?.isOpen)
+            assertEquals("", output.toString())
+            event(MotionEvent.ACTION_UP, period, elapsedMillis = 25)
+            assertEquals(".", output.toString())
+            assertTrue(deck.punctuationPalette == null)
+
+            event(MotionEvent.ACTION_DOWN, period)
+            val escaped = finger(0, 't')
+            event(MotionEvent.ACTION_MOVE, escaped, elapsedMillis = 15)
+            event(MotionEvent.ACTION_UP, escaped, elapsedMillis = 15)
+            assertTrue(deck.punctuationPalette == null)
+            assertEquals(".", output.toString())
+        }
+    }
+
+    @Test fun delayedDeliveryOfAShortPeriodReleaseStillTypesOneDot() {
+        val timer = CountDownLatch(1)
+        val start = SystemClock.uptimeMillis()
+        send {
+            event(MotionEvent.ACTION_DOWN, controlFinger(0, "Period"), stampedTime = start)
+            Handler(Looper.getMainLooper()).postDelayed({ timer.countDown() },
+                ViewConfiguration.getLongPressTimeout().toLong() + 40)
+        }
+        assertTrue(timer.await(3, TimeUnit.SECONDS))
+        send {
+            val deck = grid as LetterGestureView
+            assertEquals(true, deck.punctuationPalette?.isOpen)
+            // Android delivers this up late, but its physical event time is only 35 ms after down.
+            event(MotionEvent.ACTION_UP, controlFinger(0, "Period"), stampedTime = start + 35)
+            assertEquals(".", output.toString())
+            assertTrue(deck.punctuationPalette == null)
+        }
+    }
+
+    @Test fun bengaliFullStopRetainsItsTapAndOffersAccessiblePunctuation() {
+        loadGrid(state = TypingState(TypingLanguage.Bangla))
+        send {
+            val name = "Bengali full stop"
+            val finger = controlFinger(0, name)
+            event(MotionEvent.ACTION_DOWN, finger)
+            event(MotionEvent.ACTION_UP, finger)
+            val key = controlView(name)
+            val action = key.createAccessibilityNodeInfo().actionList.single { it.label == "Question mark" }
+            assertTrue(key.performAccessibilityAction(action.id, null))
+        }
+        assertEquals("।?", output.toString())
+    }
+
+    @Test fun numericOnlyDecimalKeepsLiteralEntry() {
+        loadGrid(traits = EditorTraits(numeric = true, decimal = true))
+        send {
+            val dot = controlFinger(0, "Decimal point")
+            event(MotionEvent.ACTION_DOWN, dot)
+            assertTrue((grid as LetterGestureView).punctuationPalette == null)
+            event(MotionEvent.ACTION_UP, dot, elapsedMillis = 620)
+            assertEquals(".", output.toString())
+        }
+    }
+
     @Test fun alphabetShiftAppliesBeforeAnOverlappingLetterLiftedFirst() {
         loadGrid(shifted = { assertTrue(keyboard.updateAlphabetCase(grid, uppercase = true)) }, typed = {
             if (output.length == 1) assertTrue(keyboard.updateAlphabetCase(grid, uppercase = false))

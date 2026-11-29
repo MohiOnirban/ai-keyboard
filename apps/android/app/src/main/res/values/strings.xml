@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">KothaKey</string>
     <item type="id" name="ai_suggestion" />
+    <item type="id" name="keyboard_surface" />
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowActionModeOverlay">true</item>

@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -224,6 +225,145 @@ open class KeyboardJourneyTest {
         editedText("hey I'm ")
         clickKeyboardControl("Backspace")
         editedText("hey im")
+    }
+
+    // Independent copy of the two photographed Gboard rows, in reading order.
+    private val referenceSymbols = listOf("&", "%", "+", "\"", "-", ":", "'", "@", ";", "/", "(", ")", "#", "!", ",", "?")
+
+    private fun keyCenter(label: String) = settledKeyBounds(label).let { PointF(it.exactCenterX(), it.exactCenterY()) }
+
+    private data class PunctuationMenu(val selected: String?, val centers: List<PointF>)
+
+    private fun punctuationMenu(): PunctuationMenu? {
+        var result: PunctuationMenu? = null
+        instrumentation.runOnMainSync {
+            val grid = liveTestKeyboardGrid() ?: return@runOnMainSync
+            val popup = grid.punctuationPalette?.takeIf { it.isOpen } ?: return@runOnMainSync
+            val origin = IntArray(2).also(grid::getLocationOnScreen)
+            result = PunctuationMenu(popup.highlighted, referenceSymbols.map { symbol ->
+                val local = popup.centerInGrid(symbol)
+                PointF(origin[0] + local.x, origin[1] + local.y)
+            })
+        }
+        return result
+    }
+
+    private fun selectedPunctuation(symbol: String) = eventually("highlight on $symbol") {
+        punctuationMenu()?.takeIf { it.selected == symbol }
+    }
+
+    @Test fun periodHoldSlideCommitsEachReferenceSymbolInTheEditor() {
+        setupKeyboard(autocorrect = false)
+        focusPracticeField()
+        val dot = keyCenter("Period")
+        val gesture = PeriodGesture(automation)
+        var expected = ""
+        try {
+            referenceSymbols.forEachIndexed { index, target ->
+                gesture.down(0, dot)
+                if (index == 0) {
+                    var previewVisible = false
+                    instrumentation.runOnMainSync {
+                        previewVisible = liveTestKeyboardGrid()?.punctuationPalette?.isOpen == false
+                    }
+                    if (previewVisible) capture("quick-punctuation-preview")
+                }
+                val menu = selectedPunctuation(",")
+                if (index == 0) {
+                    // Capture the settled panel after its short entrance animation.
+                    SystemClock.sleep(150)
+                    capture("quick-punctuation-default")
+                    val (top, bottom) = menu.centers.chunked(8)
+                    for (row in listOf(top, bottom)) assertTrue(row.zipWithNext().all { (a, b) -> a.x < b.x && abs(a.y - b.y) <= 1 })
+                    assertTrue(top.zip(bottom).all { (a, b) -> a.y < b.y && abs(a.x - b.x) <= 1 })
+                    assertTrue("Popup must be above the period", bottom[6].y < dot.y)
+                    assertTrue("Comma should align with the held period", abs(bottom[6].x - dot.x) < (bottom[7].x - bottom[6].x) / 2)
+                }
+                // Cross through another cell while the same pointer stays down.
+                gesture.move(0, menu.centers[(index + 8) % 16])
+                selectedPunctuation(referenceSymbols[(index + 8) % 16])
+                gesture.move(0, menu.centers[index])
+                selectedPunctuation(target)
+                assertEquals("A slide cannot insert before release", expected, practiceText())
+                if (target == "?") {
+                    SystemClock.sleep(120) // Capture the settled circle after it travels from @.
+                    capture("quick-punctuation-question")
+                }
+                gesture.up(0)
+                expected += target
+                editedText(expected)
+                eventually("punctuation menu closed after release") { Unit.takeIf { punctuationMenu() == null } }
+            }
+            // At 1.5 s and 3.3 s in the reference the finger is still on the period row.
+            for (symbol in listOf("?", "#")) {
+                gesture.down(0, dot)
+                val target = selectedPunctuation(",").centers[referenceSymbols.indexOf(symbol)]
+                gesture.move(0, PointF(target.x, dot.y))
+                selectedPunctuation(symbol)
+                assertEquals(expected, practiceText())
+                if (symbol == "#") {
+                    SystemClock.sleep(120)
+                    capture("quick-punctuation-slide-on-space")
+                }
+                gesture.up(0)
+                expected += symbol
+                editedText(expected)
+            }
+            touchKey("x")
+            editedText(expected + "x")
+        } finally { gesture.cancel() }
+    }
+
+    @Test fun periodPopupCancellationAndOverlappingLettersPreserveEditorOrder() {
+        setupKeyboard(autocorrect = false)
+        focusPracticeField()
+        val dot = keyCenter("Period")
+        val y = keyCenter("y")
+        val gesture = PeriodGesture(automation)
+        try {
+            gesture.down(0, dot)
+            gesture.up(0)
+            editedText(".")
+            gesture.down(0, dot)
+            selectedPunctuation(",")
+            gesture.up(0)
+            editedText(".,")
+
+            gesture.down(0, dot)
+            val cancelAt = selectedPunctuation(",").centers.first()
+            gesture.move(0, cancelAt)
+            selectedPunctuation("&")
+            gesture.cancel()
+            eventually("dismissed system-canceled gesture") { true.takeIf { punctuationMenu() == null } }
+            assertEquals(".,", practiceText())
+
+            gesture.down(0, dot)
+            val outside = PointF(2f, selectedPunctuation(",").centers.first().y - (dot.y - y.y))
+            gesture.move(0, outside)
+            gesture.up(0)
+            eventually("dismissed an out-of-bounds release") { true.takeIf { punctuationMenu() == null } }
+            assertEquals(".,", practiceText())
+
+            gesture.down(0, dot)
+            val destination = selectedPunctuation(",").centers.last()
+            gesture.down(1, y)
+            gesture.up(1)
+            assertEquals("The later thumb must wait for the punctuation choice", ".,", practiceText())
+            gesture.move(0, destination)
+            selectedPunctuation("?")
+            gesture.up(0)
+            editedText(".,?y")
+
+            // Both release orders and pointer ID reuse in a rapid stream of ordinary taps.
+            repeat(32) { sequence ->
+                gesture.down(0, y, sync = false)
+                gesture.down(1, dot, sync = false)
+                val firstUp = sequence % 2
+                gesture.up(firstUp, sync = false)
+                gesture.up(1 - firstUp, sync = sequence == 31)
+            }
+            editedText(".,?y" + "y.".repeat(32))
+        } finally { gesture.cancel() }
     }
 
     @Test fun overlappingYouReachesEditorExactlyOncePerContact() {
@@ -733,6 +873,7 @@ open class KeyboardJourneyTest {
     private fun capture(name: String) {
         val arguments = InstrumentationRegistry.getArguments()
         val folder = when {
+            arguments.getString("punctuationEvidence") == "true" -> "punctuation"
             arguments.getString("advancedEvidence") == "true" -> "advanced"
             arguments.getString("phase2Evidence") == "true" -> "phase2"
             arguments.getString("geometryEvidence") == "true" -> "geometry"

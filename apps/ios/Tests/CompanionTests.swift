@@ -211,8 +211,12 @@ final class CompanionTests: XCTestCase {
     XCTAssertEqual(z.minX - q.minX, q.width * 1.5, accuracy: 1.5)
     XCTAssertGreaterThan(app.buttons["Shift"].frame.width, q.width)
     XCTAssertGreaterThan(app.buttons["Backspace"].frame.width, q.width)
-    XCTAssertEqual(app.buttons["Space"].frame.width, q.width * 5, accuracy: 1)
-    XCTAssertEqual(app.buttons["Return"].frame.width, q.width * 2.5, accuracy: 1)
+    let spaceFrame = app.buttons["Space"].frame, periodFrame = app.buttons["."].firstMatch.frame
+    XCTAssertEqual(periodFrame.width, q.width, accuracy: 1)
+    XCTAssertEqual(periodFrame.minX, spaceFrame.maxX, accuracy: 1)
+    XCTAssertEqual(app.buttons["Return"].frame.minX, periodFrame.maxX, accuracy: 1)
+    XCTAssertEqual(app.buttons["Return"].frame.width, q.width * 2.15, accuracy: 1)
+    XCTAssertGreaterThan(spaceFrame.width, q.width * 3)
     XCTAssertTrue(app.buttons["emoji-key"].exists)
     print("KOTHA_GEOMETRY q=\(q) a=\(a) z=\(z) space=\(app.buttons["Space"].frame)")
     shot("01-english-light", app)
@@ -979,6 +983,88 @@ final class CompanionTests: XCTestCase {
   }
 
   #if targetEnvironment(simulator)
+  func testPeriodHoldSlidesAndCommitsOnlyOnRelease() throws {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launch()
+    app.tabBars.buttons["Practice"].tap()
+    var input = app.textViews["Your message"]
+    input.tap()
+    if !app.buttons["Fix Grammar"].waitForExistence(timeout: 3) {
+      app.launch()
+      configureKeyboard(in: app, fullAccess: false)
+      input = showExtension(in: app)
+    }
+    chooseLayout("English", in: app)
+    let dot = app.buttons["."].firstMatch
+    XCTAssertTrue(dot.exists)
+    dot.tap()
+    XCTAssertEqual(input.value as? String, ".")
+    dot.press(forDuration: 0.60)
+    XCTAssertEqual(input.value as? String, ".,")
+
+    let frame = dot.frame
+    let landing = CGPoint(x: frame.midX, y: frame.midY)
+    try sendContacts([(landing, nil, 0.17)])
+    XCTAssertEqual(input.value as? String, ".,.")
+    try sendContacts([(landing, nil, 0.37)])
+    XCTAssertEqual(input.value as? String, ".,.,")
+    let screen = app.frame
+    let cell = min(55, screen.width / 10.55)
+    let left = min(max(screen.minX + 4, frame.midX - 6.8 * cell), screen.maxX - 4 - 8.6 * cell)
+    let popupBottom = frame.minY - 2
+    let rows = [["&", "%", "+", "\"", "-", ":", "'", "@"], [";", "/", "(", ")", "#", "!", ",", "?"]]
+    func symbolPoint(_ row: Int, _ col: Int) -> CGPoint {
+      CGPoint(x: left + (CGFloat(col) + 0.8) * cell,
+        y: popupBottom - (row == 0 ? 1.8 : 0.8) * cell)
+    }
+
+    var expected = ".,.,"
+    for (r, symbols) in rows.enumerated() {
+      for (c, symbol) in symbols.enumerated() {
+        let show = symbol == "?"
+        try sendContacts([(landing, symbolPoint(r, c), show ? 3.5 : 0.76)],
+          holdBeforeMove: 0.52, during: show ? {
+            Thread.sleep(forTimeInterval: 0.98)
+            self.shot("quick-punctuation-selected", app)
+            XCTAssertEqual(input.value as? String, expected)
+            XCTAssertEqual(app.descendants(matching: .any)["quick-punctuation-menu"].firstMatch.value as? String, "?")
+          } : nil)
+        expected += symbol
+        XCTAssertEqual(input.value as? String, expected)
+      }
+    }
+    // In Gboard the selecting thumb can stay on the original bottom keyboard row.
+    // Crossing onto Return or Space follows the corresponding last-row symbol above it.
+    for (column, symbol) in [(7, "?"), (4, "#")] {
+      let end = CGPoint(x: symbolPoint(1, column).x, y: landing.y)
+      let capture = symbol == "#"
+      try sendContacts([(landing, end, capture ? 3.5 : 0.76)], holdBeforeMove: 0.52, during: capture ? {
+        Thread.sleep(forTimeInterval: 0.98)
+        self.shot("quick-punctuation-slide-on-space", app)
+        XCTAssertEqual(input.value as? String, expected)
+        XCTAssertEqual(app.descendants(matching: .any)["quick-punctuation-menu"].firstMatch.value as? String, "#")
+      } : nil)
+      expected += symbol
+      XCTAssertEqual(input.value as? String, expected)
+    }
+
+    let outside = CGPoint(x: left / 2, y: popupBottom - 3.2 * cell)
+    try sendContacts([(landing, outside, 0.76)], holdBeforeMove: 0.52)
+    XCTAssertEqual(input.value as? String, expected)
+    XCTAssertFalse(app.descendants(matching: .any)["quick-punctuation-menu"].firstMatch.exists)
+
+    try overlap(landing, CGPoint(x: frame.minX + frame.width * 0.38, y: frame.midY))
+    XCTAssertEqual(input.value as? String, expected + "..")
+    // Changing layouts with the second thumb retires the still-held key and its timer.
+    let mode = app.buttons["123"].frame
+    try sendContacts([(landing, nil, 0.70), (CGPoint(x: mode.midX, y: mode.midY), nil, 0.08)])
+    XCTAssertTrue(app.buttons["ABC"].exists)
+    XCTAssertEqual(input.value as? String, expected + "..")
+    app.buttons["."].firstMatch.tap()
+    XCTAssertEqual(input.value as? String, expected + "...")
+  }
+
   func testRapidAdjacentReleasesKeepOriginalLetters() throws {
     continueAfterFailure = false
     let app = XCUIApplication()
@@ -1102,7 +1188,8 @@ final class CompanionTests: XCTestCase {
     try sendContacts([(first, firstEnd, 0.16), (second, secondEnd, 0.09)])
   }
 
-  private func sendContacts(_ contacts: [(CGPoint, CGPoint?, Double)]) throws {
+  private func sendContacts(_ contacts: [(CGPoint, CGPoint?, Double)],
+    holdBeforeMove: Double = 0, during: (() -> Void)? = nil) throws {
     let alloc = NSSelectorFromString("alloc")
     func allocate(_ name: String) throws -> NSObject {
       let type = try XCTUnwrap(NSClassFromString(name))
@@ -1127,7 +1214,12 @@ final class CompanionTests: XCTestCase {
       XCTAssertNotNil(startTouch(path, start, point, 0))
       if let end {
         let moveTouch = unsafeBitCast(path.method(for: move), to: MoveTouch.self)
-        moveTouch(path, move, end, up / 2)
+        if holdBeforeMove > 0 {
+          moveTouch(path, move, point, holdBeforeMove)
+          moveTouch(path, move, end, holdBeforeMove + 0.12)
+        } else {
+          moveTouch(path, move, end, up / 2)
+        }
       }
       let liftTouch = unsafeBitCast(path.method(for: lift), to: LiftTouch.self)
       liftTouch(path, lift, up)
@@ -1145,6 +1237,7 @@ final class CompanionTests: XCTestCase {
       XCTAssertTrue(success, error?.localizedDescription ?? "XCTest event delivery failed")
       finished.fulfill()
     }
+    during?()
     wait(for: [finished], timeout: 10)
   }
   #endif

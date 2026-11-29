@@ -39,7 +39,7 @@ class KothaIme : InputMethodService() {
         Phonetics(overrides, Avro(grammar))
     }
     private val predictionWorker = Executors.newSingleThreadExecutor()
-    private var prediction: OfflinePrediction? = null
+    @Volatile private var prediction: OfflinePrediction? = null
     private var predictionJob: Future<*>? = null
     private var predictionRequest: PredictionRequest? = null
     private var predictionGeneration = 0
@@ -113,9 +113,9 @@ class KothaIme : InputMethodService() {
                 Log.w("KothaIme", "Bundled typing data is unavailable", error)
                 return@execute
             }
+            prediction = offline
             handler.post {
                 if (!predictionWorker.isShutdown) {
-                    prediction = offline
                     invalidatePrediction()
                     renderSuggestions()
                 }
@@ -1277,7 +1277,6 @@ class KothaIme : InputMethodService() {
 
     private fun acceptGlide(points: List<GlidePoint>) {
         if (!traits.wordAssistance || panel.editing || content != ContentMode.Typing || !settings.glideTyping) return
-        val model = prediction ?: return
         val connection = currentInputConnection ?: return
         finishWord()
         val snapshot = editor.editSnapshot(connection) ?: return
@@ -1295,7 +1294,9 @@ class KothaIme : InputMethodService() {
         val capital = language == TypingLanguage.English && (state.shift || state.caps || settings.automaticCapitalization && context.sentenceStart)
         invalidateGlide()
         val revision = glideEpoch
+        // Dictionary loading is queued first on this worker, even for a swipe made at startup.
         predictionWorker.execute {
+            val model = prediction ?: return@execute
             val decoder = glideDecoders.getOrPut(dictionary) { GlideDecoder(model.glideVocabulary(dictionary)) }
             val words = decoder.candidates(points, model.next(dictionary, context))
             handler.post {

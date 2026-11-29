@@ -1032,6 +1032,14 @@ final class CompanionTests: XCTestCase {
     XCTAssertEqual(input.value as? String, "th")
     for _ in 0..<2 { app.buttons["Backspace"].tap() }
 
+    // Recording coordinates normalized to a full key slot. The O thumb
+    // rolls toward I and lifts before U goes down.
+    key("y").tap()
+    try sendContacts([(point("o", x: 0.25, y: 0.38), point("i", x: 0.39, y: 0.55), 0.11)])
+    key("u").tap()
+    XCTAssertEqual(input.value as? String, "you")
+    for _ in 0..<3 { app.buttons["Backspace"].tap() }
+
     func assertYouContacts() throws {
       let entered = try XCTUnwrap(input.value as? String)
       XCTAssertEqual(entered.first, "y")
@@ -1091,6 +1099,10 @@ final class CompanionTests: XCTestCase {
     // Staggered starts make this XCTest simulator API emit an extra contact.
     // Start together and lift separately to exercise genuine concurrent delivery.
     // The host queue checks use distinct start times to verify ordering.
+    try sendContacts([(first, firstEnd, 0.16), (second, secondEnd, 0.09)])
+  }
+
+  private func sendContacts(_ contacts: [(CGPoint, CGPoint?, Double)]) throws {
     let alloc = NSSelectorFromString("alloc")
     func allocate(_ name: String) throws -> NSObject {
       let type = try XCTUnwrap(NSClassFromString(name))
@@ -1109,13 +1121,13 @@ final class CompanionTests: XCTestCase {
     typealias LiftTouch = @convention(c) (NSObject, Selector, Double) -> Void
     typealias MoveTouch = @convention(c) (NSObject, Selector, CGPoint, Double) -> Void
 
-    for (point, end, down, up) in [(first, firstEnd, 0.0, 0.16), (second, secondEnd, 0.0, 0.09)] {
+    for (point, end, up) in contacts {
       let path = try allocate("XCPointerEventPath")
       let startTouch = unsafeBitCast(path.method(for: start), to: StartTouch.self)
-      XCTAssertNotNil(startTouch(path, start, point, down))
+      XCTAssertNotNil(startTouch(path, start, point, 0))
       if let end {
         let moveTouch = unsafeBitCast(path.method(for: move), to: MoveTouch.self)
-        moveTouch(path, move, end, (down + up) / 2)
+        moveTouch(path, move, end, up / 2)
       }
       let liftTouch = unsafeBitCast(path.method(for: lift), to: LiftTouch.self)
       liftTouch(path, lift, up)

@@ -36,6 +36,14 @@ internal class LetterGestureView(
 
     private class KeyLayout(val hits: List<KeyHit>) {
         val geometry = hits.map(KeyHit::geometry)
+
+        fun touchesAdjacentLetter(origin: KeyHit, x: Float, y: Float): Boolean = hits.any { candidate ->
+            val from = origin.geometry
+            val to = candidate.geometry
+            from.y == to.y &&
+                abs(abs(from.x - to.x) - (from.width + to.width) / 2f) <= 1f &&
+                candidate.contains(x, y)
+        }
     }
 
     private enum class Result { Pending, Tap, LongPress, Discarded }
@@ -47,7 +55,7 @@ internal class LetterGestureView(
         var result = Result.Pending
         var timeout: Runnable? = null
         var overlappedLetter = false
-        var usedOverlapSlop = false
+        var rolledBeyondSlop = false
         var ended = false
         var cursorDrag: CursorDrag? = null
         val ready get() = result != Result.Pending
@@ -101,6 +109,7 @@ internal class LetterGestureView(
     private var glideOrigin: TouchKey? = null
     private var glidePointer: Int? = null
     private var swiping = false
+    private var deferredAdjacentGlide = false
     private var pitch = 1f
     private var rowHeight = 1f
 
@@ -213,7 +222,7 @@ internal class LetterGestureView(
         if (press.layout != null) {
             for (previous in active.values) {
                 if (previous.layout != null && previous.result == Result.Pending &&
-                    press.downTime - previous.downTime in 0..OVERLAPPING_TAP_WINDOW) {
+                    press.downTime - previous.downTime in 0..SHORT_TOUCH_WINDOW_MS) {
                     previous.overlappedLetter = true
                     press.overlappedLetter = true
                 }
@@ -245,19 +254,38 @@ internal class LetterGestureView(
         val customControl = press.cursorDrag != null || press.contactKey.view in repeatStops
         val extra = if (customControl) 0f else .3f
         val inOrdinarySlop = press.contactKey.contains(x, y, extraFraction = extra, slop = touchSlop)
-        if (inOrdinarySlop && !press.usedOverlapSlop) return true
-        if (!press.overlappedLetter || time - press.downTime !in 0..OVERLAPPING_TAP_WINDOW) return false
+        if (inOrdinarySlop && !press.rolledBeyondSlop) return true
+        val layout = press.layout ?: return false
+        if (!withinRolloverTime(press, time)) return false
         if (inOrdinarySlop) return true
-        val key = press.native?.geometry ?: return false
+        val native = rolloverOrigin(press, x, y) ?: return false
+        val key = native.geometry
         val interiorStart = abs(press.x - key.x) <= .45f * key.width && abs(press.y - key.y) <= .35f * key.height
-        val inNeighborReach = abs(x - press.x) <= 1.10f * key.width && abs(y - key.y) <= .50f * key.height
-        if (!interiorStart || !inNeighborReach) return false
+        if (!(press.overlappedLetter && interiorStart) && !layout.touchesAdjacentLetter(native, x, y)) return false
 
-        // A short overlapping tap may slide toward its neighbor. Leaving the usual slop still ends the hold.
-        press.usedOverlapSlop = true
+        // The release can roll toward the next key even when the next finger has not landed yet.
+        press.rolledBeyondSlop = true
         press.timeout?.let(handler::removeCallbacks)
         press.timeout = null
         return true
+    }
+
+    private fun withinRolloverTime(press: Press, time: Long) = time - press.downTime in 0..SHORT_TOUCH_WINDOW_MS
+
+    private fun rolloverOrigin(press: Press, x: Float, y: Float): KeyHit? {
+        val native = press.native ?: return null
+        val key = native.geometry
+        return native.takeIf { abs(x - press.x) <= MAX_ROLLOVER_TRAVEL * key.width && abs(y - key.y) <= .50f * key.height }
+    }
+
+    private fun acceptsTapMotion(press: Press, event: MotionEvent, index: Int): Boolean {
+        if (press.layout != null) {
+            for (history in 0 until event.historySize) {
+                if (!acceptsTapPosition(press, event.getHistoricalX(index, history), event.getHistoricalY(index, history),
+                        event.getHistoricalEventTime(history))) return false
+            }
+        }
+        return acceptsTapPosition(press, event.getX(index), event.getY(index), event.eventTime)
     }
 
     private fun resolve(press: Press, result: Result) {
@@ -334,10 +362,10 @@ internal class LetterGestureView(
         return GlidePoint(((x - q.x) / pitch).toDouble(), ((y - q.y) / rowHeight).toDouble())
     }
 
-    private fun append(x: Float, y: Float) {
+    private fun append(x: Float, y: Float): GlidePoint {
         val next = point(x, y)
         val previous = points.lastOrNull()
-        if (previous != null && hypot(previous.x - next.x, previous.y - next.y) < .09) return
+        if (previous != null && hypot(previous.x - next.x, previous.y - next.y) < .09) return next
         if (points.size >= 192) {
             for (i in points.lastIndex - 1 downTo 1 step 2) points.removeAt(i)
             path.reset()
@@ -350,31 +378,49 @@ internal class LetterGestureView(
         }
         points.add(next)
         if (previous == null) path.moveTo(x, y) else path.lineTo(x, y)
+        return next
     }
 
     private fun updateGlide(event: MotionEvent, moving: Boolean) {
         val id = glidePointer ?: return
         val index = event.findPointerIndex(id)
         if (index < 0) return
-        for (history in 0 until event.historySize) {
-            append(event.getHistoricalX(index, history), event.getHistoricalY(index, history))
-        }
-        append(event.getX(index), event.getY(index))
-        val origin = points.first()
-        val dest = points.last()
         val press = active[id]
-        if (!swiping && moving && press?.result != Result.LongPress &&
-            event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout() &&
-            hypot(dest.x - origin.x, dest.y - origin.y) > 1.05) {
-            swiping = true
-            if (press != null) resolve(press, Result.Discarded)
+        val mayClassify = press?.result != Result.LongPress
+        val timeout = ViewConfiguration.getLongPressTimeout()
+        for (history in 0 until event.historySize) {
+            val time = event.getHistoricalEventTime(history)
+            addGlideSample(event.getHistoricalX(index, history), event.getHistoricalY(index, history), time,
+                moving && mayClassify && time - event.downTime < timeout, press)
         }
+        val time = event.eventTime
+        val sustainedOnRelease = !moving && deferredAdjacentGlide && press != null && !withinRolloverTime(press, time)
+        addGlideSample(event.getX(index), event.getY(index), time,
+            mayClassify && (moving || sustainedOnRelease) && time - event.downTime < timeout, press)
         if (swiping && trail) invalidate()
+    }
+
+    private fun addGlideSample(x: Float, y: Float, time: Long, mayStart: Boolean, press: Press?) {
+        val dest = append(x, y)
+        if (swiping || !mayStart) return
+        val origin = points.first()
+        val travel = hypot(dest.x - origin.x, dest.y - origin.y)
+        if (travel <= 1.05) return
+        val native = press?.let { rolloverOrigin(it, x, y) }
+        if (travel <= MAX_ROLLOVER_TRAVEL && press != null && native != null && withinRolloverTime(press, time) &&
+            press.layout?.touchesAdjacentLetter(native, x, y) == true) {
+            // Keep collecting the path until it leaves the short adjacent-key roll corridor.
+            deferredAdjacentGlide = true
+            return
+        }
+        swiping = true
+        if (press != null) resolve(press, Result.Discarded)
     }
 
     private fun resetGlide() {
         glidePointer = null
         swiping = false
+        deferredAdjacentGlide = false
         points.clear()
         path.reset()
         invalidate()
@@ -420,12 +466,11 @@ internal class LetterGestureView(
                     val index = event.findPointerIndex(id)
                     if (index >= 0) {
                         val x = event.getX(index)
-                        val y = event.getY(index)
                         val drag = press.cursorDrag
                         if (drag != null && (press.result == Result.Pending || drag.moved)) {
                             drag.update(x) { resolve(press, Result.Discarded) }
                         }
-                        if (press.result == Result.Pending && !acceptsTapPosition(press, x, y, event.eventTime)) {
+                        if (press.result == Result.Pending && !acceptsTapMotion(press, event, index)) {
                             resolve(press, Result.Discarded)
                         }
                     }
@@ -468,6 +513,7 @@ internal class LetterGestureView(
     }
 
     private companion object {
-        const val OVERLAPPING_TAP_WINDOW = 200L
+        const val SHORT_TOUCH_WINDOW_MS = 200L
+        const val MAX_ROLLOVER_TRAVEL = 1.10f
     }
 }

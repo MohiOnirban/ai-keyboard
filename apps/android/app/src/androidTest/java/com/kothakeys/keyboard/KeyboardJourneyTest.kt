@@ -310,6 +310,22 @@ open class KeyboardJourneyTest {
         editedText("are yuu")
     }
 
+    @Test fun rapidInputMatrixPreservesEveryEditorChange() {
+        setupKeyboard(autocorrect = false)
+        focusPracticeField()
+        val keys = (RapidInputReplay.words.joinToString("") + "youi ").toSet()
+        val frames = keys.associateWith { settledKeyBounds(if (it == ' ') "Space" else it.toString()) }
+        lateinit var field: EditText
+        instrumentation.runOnMainSync { field = checkNotNull(activity.window.decorView.practiceField()) }
+        val arguments = InstrumentationRegistry.getArguments()
+        val trialsPerCell = arguments.getString("rapidTrialsPerCell")?.toInt() ?: 16
+        RapidInputReplay(instrumentation, field, frames).run(
+            trialsPerCell, arguments.getString("rapidPattern"), arguments.getString("rapidNativeTrace") == "true",
+        ) {
+            setPracticeText("")
+        }
+    }
+
     @Test fun glideWritesAWordAndCanBeUndone() {
         setupKeyboard()
         focusPracticeField()

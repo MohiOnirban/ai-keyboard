@@ -34,7 +34,12 @@ final class KeyLane: UIView {
   init(_ entries: [(UIView, CGFloat)]) {
     self.entries = entries
     super.init(frame: .zero)
-    for (item, _) in entries { addSubview(item) }
+    for (index, entry) in entries.enumerated() {
+      addSubview(entry.0)
+      guard let key = entry.0 as? DeckKey, key.usesLetterReleaseRegion else { continue }
+      key.canRollLeft = index > 0 && (entries[index - 1].0 as? DeckKey)?.usesLetterReleaseRegion == true
+      key.canRollRight = index + 1 < entries.count && (entries[index + 1].0 as? DeckKey)?.usesLetterReleaseRegion == true
+    }
   }
   required init?(coder: NSCoder) { fatalError() }
   override func layoutSubviews() {
@@ -83,6 +88,11 @@ final class DeckKey: UIButton {
   var alternate: (() -> Void)?
   var isTypingKey = false
   var usesLetterReleaseRegion = false
+  fileprivate var canRollLeft = false, canRollRight = false
+  fileprivate func releaseRegion(in view: UIView?, at point: CGPoint) -> LetterReleaseRegion {
+    LetterReleaseRegion(slot: convert(bounds, to: view), touchDown: point,
+      leftLetter: canRollLeft, rightLetter: canRollRight)
+  }
   weak var orderedTaps: OrderedKeyTaps? {
     didSet { isMultipleTouchEnabled = orderedTaps != nil }
   }
@@ -100,7 +110,7 @@ final class DeckKey: UIButton {
       presses[ObjectIdentifier(touch)] = TrackingPress(
         press: Press(point: point, time: touch.timestamp),
         token: orderedTaps.begin(at: touch.timestamp),
-        letterRelease: usesLetterReleaseRegion ? LetterReleaseRegion(slot: bounds, touchDown: point) : nil)
+        letterRelease: usesLetterReleaseRegion ? releaseRegion(in: self, at: point) : nil)
     }
     if !direct.isEmpty {
       isHighlighted = true
@@ -118,7 +128,8 @@ final class DeckKey: UIButton {
         for sample in event?.coalescedTouches(for: touch) ?? [touch] {
           tracking.letterRelease?.record(sample.location(in: self))
         }
-        tracking.drifted = tracking.letterRelease?.accepts(rollover: tracking.token.overlapped) == false
+        tracking.drifted = tracking.letterRelease?.accepts(after: touch.timestamp - tracking.press.time,
+          overlapping: tracking.token.overlapped) == false
       } else if !nearStart(touch.location(in: self), tracking.press) {
         tracking.drifted = true
       }
@@ -150,7 +161,8 @@ final class DeckKey: UIButton {
       let end = touch.location(in: self)
       let quick = touch.timestamp - press.time < 0.4
       tracking.letterRelease?.record(end)
-      let acceptsLetterTap = tracking.letterRelease?.accepts(rollover: quick && tracking.token.overlapped)
+      let acceptsLetterTap = tracking.letterRelease?.accepts(after: touch.timestamp - press.time,
+        overlapping: tracking.token.overlapped)
       press.usesTouchDown = quick && acceptsLetterTap == true
       let outside = !bounds.contains(end)
       let drifted = tracking.drifted || !nearStart(end, press)
@@ -288,26 +300,36 @@ final class LetterGlideRecognizer: UIGestureRecognizer {
   var pitch: CGFloat = 40
   var samples: [CGPoint] = []
   private var tracked: UITouch?
+  private var releaseRegion: LetterReleaseRegion?
+  private var beganAt: TimeInterval = 0
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    guard tracked == nil, touches.count == 1, let touch = touches.first else {
+    guard tracked == nil, touches.count == 1, let touch = touches.first,
+      let key = touch.view as? DeckKey else {
       state = state == .possible ? .failed : .cancelled
       return
     }
     tracked = touch
-    samples = [touch.location(in: view)]
+    let start = touch.location(in: view)
+    samples = [start]
+    beganAt = touch.timestamp
+    releaseRegion = key.releaseRegion(in: view, at: start)
   }
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-    guard let tracked, touches.contains(tracked), let first = samples.first else { return }
+    guard let tracked, touches.contains(tracked) else { return }
+    var crossedIntoGlide = false
     for touch in event.coalescedTouches(for: tracked) ?? [tracked] {
       let point = touch.location(in: view)
+      releaseRegion?.record(point)
+      if releaseRegion?.startsGlide(at: point, after: touch.timestamp - beganAt) == true {
+        crossedIntoGlide = true
+      }
       if let previous = samples.last, hypot(point.x - previous.x, point.y - previous.y) < pitch * 0.09 { continue }
       if samples.count >= 160 {
         samples = samples.enumerated().compactMap { $0.offset.isMultiple(of: 2) ? $0.element : nil }
       }
       samples.append(point)
     }
-    guard let last = samples.last else { return }
-    if state == .possible, hypot(last.x - first.x, last.y - first.y) >= pitch * 0.82 { state = .began }
+    if state == .possible, crossedIntoGlide { state = .began }
     else if state == .began || state == .changed { state = .changed }
   }
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -322,6 +344,7 @@ final class LetterGlideRecognizer: UIGestureRecognizer {
   }
   override func reset() {
     tracked = nil
+    releaseRegion = nil
     samples.removeAll(keepingCapacity: false)
     super.reset()
   }

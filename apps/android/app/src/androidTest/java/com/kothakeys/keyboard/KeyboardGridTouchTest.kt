@@ -347,6 +347,186 @@ class KeyboardGridTouchTest {
         event(MotionEvent.ACTION_UP, oAtI, elapsedMillis = 25L)
     }.also { assertEquals("ou", output.toString()) }
 
+    @Test fun sequentialNearEdgeTapSurvivesShortMotionIntoAnAdjacentKey() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            val y = finger(0, 'y')
+            val oAtLeftEdge = finger(0, 'o', columnFraction = .15f)
+            val i = finger(0, 'i')
+            val u = finger(0, 'u')
+            event(MotionEvent.ACTION_DOWN, y)
+            event(MotionEvent.ACTION_UP, y, elapsedMillis = 44L)
+            event(MotionEvent.ACTION_DOWN, oAtLeftEdge, elapsedMillis = 28L)
+            event(MotionEvent.ACTION_MOVE, i, elapsedMillis = 85L)
+            event(MotionEvent.ACTION_UP, i, elapsedMillis = 33L)
+            event(MotionEvent.ACTION_DOWN, u, elapsedMillis = 24L)
+            event(MotionEvent.ACTION_UP, u, elapsedMillis = 45L)
+        }
+        val trace = "Sequential contacts. O down −0.35 pitch, reaches I at 85 ms and lifts at 118 ms. " +
+            "Accepted=$accepted. Text=$output. Glides=${glides.size}."
+        Log.i("KothaSyntheticTouch", trace)
+        assertEquals(trace, "you", output.toString())
+        assertEquals(listOf("y", "o", "u"), accepted)
+        assertTrue(glides.isEmpty())
+    }
+
+    @Test fun observedYouPathKeepsTheTapThatStartsOnO() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            val y = finger(0, 'y', rowFraction = .77f, columnFraction = .68f)
+            val yRelease = finger(0, 'y', rowFraction = .74f, columnFraction = 1.15f)
+            val o = finger(0, 'o', rowFraction = .38f, columnFraction = .25f)
+            val oFirstMove = finger(0, 'o', rowFraction = .50f, columnFraction = -.27f)
+            val oLastMove = finger(0, 'o', rowFraction = .56f, columnFraction = -.61f)
+            val u = finger(0, 'u', rowFraction = .82f, columnFraction = .52f)
+            event(MotionEvent.ACTION_DOWN, y)
+            event(MotionEvent.ACTION_MOVE, yRelease, elapsedMillis = 100L)
+            event(MotionEvent.ACTION_UP, yRelease, elapsedMillis = 22L)
+            event(MotionEvent.ACTION_DOWN, o, elapsedMillis = 78L)
+            event(MotionEvent.ACTION_MOVE, oFirstMove, elapsedMillis = 33L)
+            event(MotionEvent.ACTION_MOVE, oLastMove, elapsedMillis = 34L)
+            event(MotionEvent.ACTION_UP, oLastMove, elapsedMillis = 28L)
+            event(MotionEvent.ACTION_DOWN, u, elapsedMillis = 38L)
+            event(MotionEvent.ACTION_UP, u, elapsedMillis = 108L)
+        }
+        val trace = "Video-derived x/y MOVE samples, synthetic lifts between sequential contacts. " +
+            "Accepted=$accepted. Text=$output. Glides=${glides.size}."
+        Log.i("KothaSyntheticTouch", trace)
+        assertEquals(trace, "you", output.toString())
+        assertEquals(listOf("y", "o", "u"), accepted)
+        assertTrue(glides.isEmpty())
+    }
+
+    @Test fun firstTapCanMoveBeforeTheSecondFingerArrivesAndStillKeepOrder() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            val aAtRightEdge = finger(0, 'a', columnFraction = .85f)
+            val s = finger(0, 's')
+            val t = finger(1, 't')
+            event(MotionEvent.ACTION_DOWN, aAtRightEdge)
+            event(MotionEvent.ACTION_MOVE, s, elapsedMillis = 80L)
+            event(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), s, t, elapsedMillis = 28L)
+            event(pointerAction(MotionEvent.ACTION_POINTER_UP, 1), s, t, elapsedMillis = 32L)
+            event(MotionEvent.ACTION_UP, s, elapsedMillis = 23L)
+        }
+        val trace = "A down +0.35 pitch, reaches S at 80 ms, T down at 108 ms, T lifts first. " +
+            "Accepted=$accepted. Text=$output. Glides=${glides.size}."
+        Log.i("KothaSyntheticTouch", trace)
+        assertEquals(trace, "at", output.toString())
+        assertEquals(listOf("a", "t"), accepted)
+        assertTrue(glides.isEmpty())
+    }
+
+    @Test fun batchedMovementKeepsAGenuineGlideEvenWhenTheLastSampleReturnsToTheStart() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            val q = finger(0, 'q')
+            val w = finger(0, 'w')
+            val e = finger(0, 'e')
+            event(MotionEvent.ACTION_DOWN, q)
+            batchedMove(w, e, q)
+            event(MotionEvent.ACTION_UP, q, elapsedMillis = 30L)
+        }
+        assertEquals("", output.toString())
+        assertEquals(1, glides.size)
+        assertTrue(glides.single().size >= 4)
+        assertTrue(accepted.isEmpty())
+    }
+
+    @Test fun aHistoricalOvershootWithinTheAdjacentKeyDoesNotConvertARollIntoAGlide() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            event(MotionEvent.ACTION_DOWN, finger(0, 'y', rowFraction = .77f, columnFraction = .62f))
+            val approach = finger(0, 'y', rowFraction = .75f, columnFraction = 1.05f)
+            val overshoot = finger(0, 'y', rowFraction = .74f, columnFraction = 1.69f)
+            val release = finger(0, 'y', rowFraction = .74f, columnFraction = 1.64f)
+            batchedMove(approach, overshoot, release)
+            event(MotionEvent.ACTION_UP, release, elapsedMillis = 25L)
+        }
+        val trace = "Synthetic MOVE history: Y +1.07-width sample, then +1.02-width release in U. " +
+            "Accepted=$accepted. Text=$output. Glides=${glides.size}."
+        Log.i("KothaSyntheticTouch", trace)
+        assertEquals(trace, "y", output.toString())
+        assertEquals(listOf("y"), accepted)
+        assertTrue(glides.isEmpty())
+    }
+
+    @Test fun aMultiKeyGlideCanContinueThroughTheAdjacentOvershootPoint() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            event(MotionEvent.ACTION_DOWN, finger(0, 'y', rowFraction = .77f, columnFraction = .62f))
+            batchedMove(
+                finger(0, 'y', rowFraction = .75f, columnFraction = 1.05f),
+                finger(0, 'y', rowFraction = .74f, columnFraction = 1.69f),
+                finger(0, 'y', rowFraction = .74f, columnFraction = 1.64f),
+            )
+            event(MotionEvent.ACTION_MOVE, finger(0, 'i'), elapsedMillis = 24L)
+            event(MotionEvent.ACTION_MOVE, finger(0, 'o'), elapsedMillis = 24L)
+            event(MotionEvent.ACTION_UP, finger(0, 'o'), elapsedMillis = 22L)
+        }
+        assertEquals("", output.toString())
+        assertEquals(1, glides.size)
+        assertTrue(glides.single().size >= 5)
+        assertTrue(accepted.isEmpty())
+    }
+
+    @Test fun aSustainedAdjacentSwipeCanStillBecomeAGlideAtRelease() {
+        val accepted = mutableListOf<String>()
+        loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
+        send {
+            val y = finger(0, 'y', rowFraction = .77f, columnFraction = .62f)
+            val approach = finger(0, 'y', rowFraction = .75f, columnFraction = 1.05f)
+            val adjacent = finger(0, 'y', rowFraction = .74f, columnFraction = 1.69f)
+            event(MotionEvent.ACTION_DOWN, y)
+            event(MotionEvent.ACTION_MOVE, approach, elapsedMillis = 30L)
+            event(MotionEvent.ACTION_MOVE, adjacent, elapsedMillis = 60L)
+            event(MotionEvent.ACTION_UP, adjacent, elapsedMillis = 150L)
+        }
+        assertEquals("", output.toString())
+        assertEquals(1, glides.size)
+        assertTrue(glides.single().size >= 3)
+        assertTrue(accepted.isEmpty())
+    }
+
+    @Test fun aDiagonalSwipeCanBecomeAGlideBeforeLeavingTheNeighboringSlot() {
+        loadGrid(glide = true)
+        send {
+            val y = finger(0, 'y', rowFraction = .80f, columnFraction = .62f)
+            val approach = finger(0, 'y', rowFraction = .55f, columnFraction = 1.12f)
+            val adjacent = finger(0, 'y', rowFraction = .24f, columnFraction = 1.69f)
+            event(MotionEvent.ACTION_DOWN, y)
+            event(MotionEvent.ACTION_MOVE, approach, elapsedMillis = 35L)
+            event(MotionEvent.ACTION_MOVE, adjacent, elapsedMillis = 35L)
+            event(MotionEvent.ACTION_UP, adjacent, elapsedMillis = 25L)
+        }
+        assertEquals("", output.toString())
+        assertEquals(1, glides.size)
+    }
+
+    @Test fun aBatchedEscapeWithGlideOffStillCancelsAfterReturningToTheStartingKey() = send {
+        val q = finger(0, 'q')
+        event(MotionEvent.ACTION_DOWN, q)
+        batchedMove(finger(0, 'w'), finger(0, 'e'), q)
+        event(MotionEvent.ACTION_UP, q, elapsedMillis = 30L)
+    }.also { assertEquals("", output.toString()) }
+
+    @Test fun returningAfterTheRolloverWindowOrCancelingDoesNotType() = send {
+        val o = finger(0, 'o', columnFraction = .15f)
+        val i = finger(0, 'i')
+        event(MotionEvent.ACTION_DOWN, o)
+        event(MotionEvent.ACTION_MOVE, i, elapsedMillis = 65L)
+        event(MotionEvent.ACTION_UP, o, elapsedMillis = 250L)
+        event(MotionEvent.ACTION_DOWN, o)
+        event(MotionEvent.ACTION_MOVE, i, elapsedMillis = 65L)
+        event(MotionEvent.ACTION_CANCEL, i, elapsedMillis = 30L)
+    }.also { assertEquals("", output.toString()) }
+
     @Test fun finalUCanRollToItsNeighborAndLiftBeforeO() {
         val accepted = mutableListOf<String>()
         loadGrid(touchPolicy = trackingPolicy(accepted), glide = true)
@@ -573,6 +753,21 @@ class KeyboardGridTouchTest {
     }
 
     private fun pointerAction(action: Int, index: Int) = action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+
+    private fun batchedMove(first: Finger, vararg later: Finger) {
+        eventTime += 25L
+        val movement = MotionEvent.obtain(downTime, eventTime, MotionEvent.ACTION_MOVE, first.x, first.y, 0)
+        try {
+            movement.source = InputDevice.SOURCE_TOUCHSCREEN
+            for (sample in later) {
+                eventTime += 25L
+                movement.addBatch(eventTime, sample.x, sample.y, 1f, 1f, 0)
+            }
+            grid.dispatchTouchEvent(movement)
+        } finally {
+            movement.recycle()
+        }
+    }
 
     private fun event(action: Int, vararg fingers: Finger, elapsedMillis: Long = 8L, stampedTime: Long? = null) {
         eventTime = stampedTime ?: maxOf(SystemClock.uptimeMillis(), eventTime + elapsedMillis)

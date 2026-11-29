@@ -1,29 +1,48 @@
 import CoreGraphics
+import Foundation
 
 // A finger can slip beyond the slot it contacted before lifting. Keep the
 // original slot within that small margin, and cancel a drag that exits it.
 struct LetterReleaseRegion {
+  private let origin: CGPoint
+  private let glideDistance: CGFloat
   private let bounds: CGRect
   private let rolloverBounds: CGRect?
+  private let quickRollBounds: CGRect?
   private var exited = false
   private var exitedRollover = false
+  private var exitedQuickRoll = false
 
-  init(slot: CGRect, touchDown: CGPoint) {
+  init(slot: CGRect, touchDown: CGPoint, leftLetter: Bool = true, rightLetter: Bool = true) {
+    origin = touchDown
+    glideDistance = slot.width * 0.82
     bounds = slot.insetBy(dx: -slot.width * 0.30, dy: -slot.height * 0.30)
     let innerSlot = slot.insetBy(dx: slot.width * 0.12, dy: slot.height * 0.12)
     // A short overlapping press with a clear origin can finish at the next
     // key center on the same row. Taps starting at the boundary use the usual area.
     rolloverBounds = innerSlot.contains(touchDown)
       ? slot.insetBy(dx: -slot.width * 0.58, dy: -slot.height * 0.30) : nil
+    // A thumb can roll as far as the next letter before its partner lands.
+    // Measure from the landing point; a left-of-center O can finish beyond I's center.
+    let left = leftLetter ? touchDown.x - 1.10 * slot.width : slot.minX
+    let right = rightLetter ? touchDown.x + 1.10 * slot.width : slot.maxX
+    quickRollBounds = innerSlot.contains(touchDown)
+      ? CGRect(x: left, y: slot.minY, width: right - left, height: slot.height) : nil
   }
 
   mutating func record(_ point: CGPoint) {
     if !bounds.contains(point) { exited = true }
     if rolloverBounds?.contains(point) != true { exitedRollover = true }
+    if quickRollBounds?.contains(point) != true { exitedQuickRoll = true }
   }
 
-  func accepts(rollover: Bool) -> Bool {
-    !exited || (rollover && !exitedRollover)
+  func accepts(after elapsed: TimeInterval, overlapping: Bool = false) -> Bool {
+    !exited || (elapsed <= 0.20 && !exitedQuickRoll)
+      || (overlapping && elapsed < 0.40 && !exitedRollover)
+  }
+
+  func startsGlide(at point: CGPoint, after elapsed: TimeInterval) -> Bool {
+    !accepts(after: elapsed) && hypot(point.x - origin.x, point.y - origin.y) >= glideDistance
   }
 }
 

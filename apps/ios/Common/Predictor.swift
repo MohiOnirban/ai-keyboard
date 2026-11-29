@@ -399,7 +399,8 @@ struct Predictor {
     let query = Self.normalized(prefix)
     let lexicon = languages[.english] ?? empty
     let banglish = languages[.banglish] ?? empty
-    guard banglish.words[query] == nil, (history[query]?.typed ?? 0) < 2 else { return nil }
+    guard banglish.words[query] == nil, (history[query]?.typed ?? 0) < 2,
+      (history[query]?.accepted ?? 0) == 0 else { return nil }
     if prefix == "i" {
       return (history[query]?.rejected ?? 0) == 0 && history[query]?.rejectedTargets?["i"] == nil ? "I" : nil
     }

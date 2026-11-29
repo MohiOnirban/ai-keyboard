@@ -327,10 +327,13 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
             Edit.InsertDelete, Edit.Neighbor, Edit.Substitute -> {
                 val commonNeighbor = best.edit == Edit.Neighbor && key.length >= 3 &&
                     best.frequency >= 100_000 && margin >= 6
+                // For three letters even a common distant substitution needs a repeated preceding bigram.
+                val contextualShortSubstitution = best.edit == Edit.Substitute && key.length == 3 &&
+                    previousUses >= 2 && best.frequency >= 100_000 && margin >= 6
                 val missingLetter = best.edit == Edit.InsertDelete && best.word.length == key.length + 1 &&
                     (best.frequency >= 10_000 && margin >= 8 ||
                         key.length >= 6 && best.frequency >= 50_000 && margin >= 4.5)
-                commonNeighbor || key.length >= 4 &&
+                commonNeighbor || contextualShortSubstitution || key.length >= 4 &&
                     ((strongContext || (related.following[best.word] ?: 0) > 0) && margin >= 3 ||
                         key.length >= 6 && best.frequency >= 1_000 && margin >= 6 || missingLetter)
             }

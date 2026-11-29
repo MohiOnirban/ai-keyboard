@@ -73,6 +73,24 @@ class OfflinePredictionTest {
         }
     }
 
+    @Test fun shortSubstitutionRequiresStrongContextAndPreservesIntentionalForms() {
+        val strong = OfflinePrediction.contextBefore("are ")
+        val weak = OfflinePrediction.contextBefore("quartz ")
+        assertEquals("you", shippedModel.autocorrect(english, "yuu", strong))
+        assertEquals(listOf("you", "yuu"), shippedModel.suggestions(english, "yuu", strong).take(2))
+        assertNull(shippedModel.autocorrect(english, "yuu", weak))
+        assertNull(shippedModel.autocorrect(english, "you", strong))
+        assertNull(shippedModel.autocorrect(english, "yuu", strong, PredictionProfile(dictionary = setOf("Yuu"))))
+        assertNull(shippedModel.autocorrect(english, "yuu", strong, PredictionProfile(accepted = setOf("yuu"))))
+        assertNull(shippedModel.autocorrect(english, "yuu", strong, PredictionProfile(rejected = mapOf("yuu" to setOf("you")))))
+        assertNull(shippedModel.autocorrect(TypingLanguage.Banglish, "yuu", strong))
+
+        val ranker = OfflinePrediction(sequenceOf("en\tat sea today", "en\tat sea again", "en\ton sea ice"),
+            sequenceOf("en\tsea\t200000"))
+        assertEquals("sea", ranker.autocorrect(english, "saa", PredictionContext("at")))
+        assertNull(ranker.autocorrect(english, "saa", PredictionContext("on")))
+    }
+
     @Test fun offersShortOmissionWhilePreservingDeliberateForms() {
         val context = OfflinePrediction.contextBefore("in the ")
         assertTrue("gym" in shippedModel.suggestions(english, "gm", context))

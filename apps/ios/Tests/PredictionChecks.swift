@@ -69,6 +69,22 @@ import Foundation
     ]
     for (name, success) in checks { precondition(success, name) }
 
+    precondition(correction("yuu", after: "are") == "you")
+    precondition(Array(words("yuu", after: "are").prefix(2)) == ["you", "yuu"])
+    precondition(correction("yuu", after: "quartz") == nil)
+    precondition(correction("you", after: "are") == nil)
+    precondition(correction("yuu", after: "are", local: ["Yuu"]) == nil)
+    precondition(correction("yuu", after: "are", language: .banglish) == nil)
+    var literalHistory = TypingHistory()
+    literalHistory.record("yuu", in: .english, as: .accepted)
+    precondition(correction("yuu", after: "are", history: literalHistory.words(in: .english)) == nil)
+    var undoHistory = TypingHistory()
+    undoHistory.reject("yuu", suggestion: "you", in: .english)
+    precondition(correction("yuu", after: "are", history: undoHistory.words(in: .english)) == nil)
+    let shortWords = Predictor("en\tat sea today\nen\tat sea again\nen\ton sea ice", frequencies: "en\tsea\t200000")
+    precondition(shortWords.correction(for: "saa", after: "at", language: .english, personal: []) == "sea")
+    precondition(shortWords.correction(for: "saa", after: "on", language: .english, personal: []) == nil)
+
     let recoveryCases = [
       ("boyfirn", "boyfriend"), ("freindhsip", "friendship"), ("qeuston", "question"),
       ("bthday", "birthday"), ("acomodaton", "accommodation"),
@@ -129,6 +145,6 @@ import Foundation
     let json = try JSONEncoder().encode(history)
     let restored = try JSONDecoder().decode(TypingHistory.self, from: json)
     precondition(restored == history)
-    print("\(checks.count + recoveryCases.count * 2 + 20) predictor and local history checks passed")
+    print("Predictor and local history checks passed")
   }
 }

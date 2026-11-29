@@ -144,9 +144,11 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   private var autoShiftSuppressed = false
   private var renderedAutomaticShift = false
   private var cursorDrag: (document: UUID, x: CGFloat)?
+  private var needsRenderAfterGesture = false
   private var glideGesture: LetterGlideRecognizer!
   private let glideTrail = CAShapeLayer()
   private var pendingTapHint: Character?
+  private let orderedTaps = OrderedKeyTaps()
   private var touchLanguage: TouchLanguage?
   private var touchKeys: [(key: DeckKey, label: String)] = []
   private var touchCells: [TouchCell] = []
@@ -229,7 +231,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   private var traits: UIKeyboardType?
   private var wasSensitive = false
   private var isInputVisible = false
-  private var typedAt: TimeInterval = 0
+  private var lastShiftPress: TimeInterval?
   private var proxy: UITextDocumentProxy { textDocumentProxy }
   private static let protectedTypes: Set<UITextContentType> = [
     .oneTimeCode, .password, .newPassword, .creditCardNumber, .creditCardExpiration,
@@ -323,11 +325,6 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     rows.spacing = Deck.rowGap
     rows.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(rows)
-    let doubleShift = UITapGestureRecognizer(target: self, action: #selector(lockShift(_:)))
-    doubleShift.numberOfTapsRequired = 2
-    doubleShift.delaysTouchesEnded = false
-    doubleShift.delegate = self
-    rows.addGestureRecognizer(doubleShift)
     glideGesture = LetterGlideRecognizer(target: self, action: #selector(handleGlide(_:)))
     glideGesture.delegate = self
     glideGesture.delaysTouchesBegan = false
@@ -362,6 +359,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   }
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    orderedTaps.reset()
     saveTouchCalibration()
     isInputVisible = false
     cursorDrag = nil
@@ -423,6 +421,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     traits = proxy.keyboardType
     wasSensitive = sensitive
     if changed || activeDocument == nil {
+      orderedTaps.reset()
       saveTouchCalibration()
       cursorDrag = nil
       if changed { checkLateTraits() }
@@ -455,9 +454,10 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     }
     guard isViewLoaded, cursorDrag == nil else { return }
     updateReturnKey()
-    if changed || (wasPanelOpen && !panel) || (!panel && renderedAutomaticShift != automaticShift) {
+    if changed || (wasPanelOpen && !panel) {
       render()
     } else {
+      if !panel && renderedAutomaticShift != automaticShift { refreshLatinShift() }
       updateCandidates()
     }
   }
@@ -522,6 +522,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     editorRaw = ""
   }
   private func insert(_ s: String) {
+    lastShiftPress = nil
     if hasEditor {
       if layout == 2, page == 0, s.count == 1,
         s.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) })
@@ -551,7 +552,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     if let position, punctuation, suggestedSpace == position,
       replaceLocalSuffix(" ", with: s, at: position) {
       resetTyping()
-      render()
+      refreshAfterBoundaryEdit()
       return
     }
     if s == " ", let position, manualSpace == position, Settings.doubleSpacePeriod,
@@ -559,7 +560,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       last.isLetter || last.isNumber, replaceLocalSuffix(" ", with: ". ", at: position) {
       resetTyping()
       rememberEdit(original: "  ", inserted: ". ", label: "period")
-      render()
+      refreshAfterBoundaryEdit()
       return
     }
     suggestedSpace = nil
@@ -626,6 +627,12 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       }
       refreshLatinShift()
     }
+    updateCandidates()
+  }
+
+  private func refreshAfterBoundaryEdit() {
+    refreshLatinShift()
+    updateReturnKey()
     updateCandidates()
   }
 
@@ -777,6 +784,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   }
 
   @objc private func erase() {
+    lastShiftPress = nil
     let wasAutomatic = automaticShift
     checkComposition()
     if hasEditor && !editorRaw.isEmpty {
@@ -810,7 +818,12 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     }
     updateReturnKey()
     if deleteTimer == nil {
-      if hasEditor || wasAutomatic != automaticShift { render() } else { updateCandidates() }
+      if hasEditor {
+        render()
+      } else {
+        if wasAutomatic != automaticShift { refreshLatinShift() }
+        updateCandidates()
+      }
     }
   }
   @objc private func heldDelete(_ g: UILongPressGestureRecognizer) {
@@ -822,10 +835,10 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       erase()
       RunLoop.main.add(timer, forMode: .common)
     }
-    if [.ended, .cancelled, .failed].contains(g.state) {
+    if deleteTimer != nil, [.ended, .cancelled, .failed].contains(g.state) {
       deleteTimer?.invalidate()
       deleteTimer = nil
-      render()
+      if hasEditor || needsRenderAfterGesture { render() } else { refreshAfterBoundaryEdit() }
     }
   }
   private func start(_ input: String, at anchor: Anchor, replace: Bool) {
@@ -931,7 +944,11 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   private func installAction(on key: DeckKey, _ action: @escaping (DeckKey) -> Void) {
     key.addAction(
       UIAction { [weak self, weak key] _ in
-        guard self != nil, let key else { return }
+        guard let self, let key else { return }
+        if key.committedPress != nil,
+          (!self.isInputVisible || self.document != documentID(self.proxy) || self.sensitive) {
+          return
+        }
         if key.isTypingKey { UIDevice.current.playInputClick() }
         if Settings.prefs.bool(forKey: "haptics") {
           UISelectionFeedbackGenerator().selectionChanged()
@@ -963,6 +980,8 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     return key
   }
   private func chooseLayout(_ index: Int) {
+    orderedTaps.finishBeforeLayoutChange()
+    lastShiftPress = nil
     if hasEditor { finishEditorWord() } else { finishWord() }
     resetTyping()
     layout = index
@@ -990,7 +1009,10 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   }
 
   private func emojiKey() -> DeckKey {
-    let key = button("") { self.open(.emoji) }
+    let key = button("") {
+      self.orderedTaps.finishBeforeLayoutChange()
+      self.open(.emoji)
+    }
     key.setImage(Tool.emoji.icon(), for: .normal)
     key.tintColor = Deck.ink
     key.accessibilityLabel = "Emoji"
@@ -1183,7 +1205,13 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     }
   }
   private func render() {
-    guard deleteTimer == nil, cursorDrag == nil, isViewLoaded else { return }
+    guard isViewLoaded else { return }
+    guard deleteTimer == nil, cursorDrag == nil else {
+      needsRenderAfterGesture = true
+      return
+    }
+    needsRenderAfterGesture = false
+    orderedTaps.reset()
     overrideUserInterfaceStyle =
       ["Light": UIUserInterfaceStyle.light, "Dark": .dark][Settings.get("theme")] ?? .unspecified
     view.backgroundColor = Deck.background
@@ -1248,19 +1276,19 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     if followsShift {
       latinKeys.append((key, text, alternate))
     }
+    routeTaps(on: key)
     if tool == nil && allowsPrediction && text.unicodeScalars.allSatisfy(Predictor.letters.contains) {
-      key.observesPhysicalTap = true
+      key.usesLetterReleaseRegion = true
       touchKeys.append((key, text))
     }
     return key
   }
 
-  private func resolveTouch(on key: DeckKey, original: String) -> String {
-    guard tool == nil, allowsPrediction, !UIAccessibility.isVoiceOverRunning,
-      !UIAccessibility.isSwitchControlRunning, let tap = key.physicalTap, key.window != nil,
-      touchKeys.contains(where: { $0.key === key }) else { return original }
-    let point = key.convert(tap, to: rows)
-    let x = Double(point.x), y = Double(point.y)
+  private func routeTaps(on key: DeckKey) {
+    if tool == nil && !hasEditor && !sensitive { key.orderedTaps = orderedTaps }
+  }
+
+  private func measuredTouchCells() -> [TouchCell] {
     if touchCells.isEmpty {
       touchCells = touchKeys.map { candidate in
         let frame = candidate.key.convert(candidate.key.bounds, to: rows)
@@ -1268,13 +1296,31 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
           width: Double(frame.width), height: Double(frame.height))
       }
     }
+    return touchCells
+  }
+
+  private func keyInGap(at point: CGPoint) -> DeckKey? {
+    guard tool == nil, allowsPrediction, !DeckKey.usesAccessibleInput,
+      let cell = TouchResolver.choose(measuredTouchCells(), x: Double(point.x), y: Double(point.y))
+    else { return nil }
+    return touchKeys.first(where: { $0.label == cell.label })?.key
+  }
+
+  private func resolveTouch(on key: DeckKey, original: String) -> String {
+    guard tool == nil, allowsPrediction, !DeckKey.usesAccessibleInput,
+      let press = key.committedPress, press.usesTouchDown,
+      touchKeys.contains(where: { $0.key === key }) else { return original }
+    let tap = press.point
+    let point = key.convert(tap, to: rows)
+    let x = Double(point.x), y = Double(point.y)
+    let cells = measuredTouchCells()
     let language = layout == 2 ? TypingLanguage.banglish : typingLanguage
     let withinWord = layout == 2 ? raw : prefix
     let strengths = touchLanguage?.strengths(language: language.rawValue, prefix: withinWord,
       startsWord: !withinWord.isEmpty && touchStartsWord) ?? [:]
     syncTouchCalibration()
     let bank = touchLearningEnabled ? touchBank() : nil
-    guard let selected = TouchResolver.choose(touchCells, x: x, y: y, strengths: strengths,
+    guard let selected = TouchResolver.choose(cells, x: x, y: y, strengths: strengths,
       calibration: bank.flatMap { touchProfiles[$0] }) else { return original }
     if selected.label == original {
       if let bank, touchProfiles[bank, default: TouchCalibration()].observe(selected, x: x, y: y) {
@@ -1282,7 +1328,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
         if touchObservations >= 32 { saveTouchCalibration() }
       }
       if layout == 0, hypot(tap.x - key.bounds.midX, tap.y - key.bounds.midY) > key.bounds.width * 0.27 {
-        let nearest = touchCells.filter { $0.label != original && $0.width > 0 && $0.height > 0 }.min { a, b in
+        let nearest = cells.filter { $0.label != original && $0.width > 0 && $0.height > 0 }.min { a, b in
           let left = a.offset(x: x, y: y), right = b.offset(x: x, y: y)
           return hypot(left.x, left.y) < hypot(right.x, right.y)
         }
@@ -1393,40 +1439,51 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
 
   private func deleteKey() -> DeckKey {
     let b = glyph("delete.left", "Backspace") { self.erase() }
+    routeTaps(on: b)
     b.addGestureRecognizer(
       UILongPressGestureRecognizer(target: self, action: #selector(heldDelete(_:))))
     return b
   }
   private func shiftKey() -> DeckKey {
-    let key = glyph(shiftSymbol, "Shift") {
-      let t = Date.timeIntervalSinceReferenceDate
-      if self.automaticShift {
+    let key = DeckKey("", kind: .function)
+    key.setImage(
+      UIImage(systemName: shiftSymbol, withConfiguration:
+        UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)), for: .normal)
+    key.tintColor = Deck.ink
+    key.accessibilityLabel = "Shift"
+    installAction(on: key) { [weak self] key in
+      guard let self else { return }
+      if self.layout == 1 { self.orderedTaps.finishBeforeLayoutChange() }
+      let t = key.committedPress?.time ?? ProcessInfo.processInfo.systemUptime
+      let consecutive = self.lastShiftPress.map { t >= $0 && t - $0 < 0.55 } ?? false
+      if consecutive && (self.shift == 1 || self.autoShiftSuppressed) {
+        self.shift = 2
+        self.autoShiftSuppressed = false
+      } else if self.automaticShift {
         self.autoShiftSuppressed = true
       } else {
-        self.shift = self.shift == 1 && t - self.typedAt < 0.55 ? 2 : self.shift == 0 ? 1 : 0
+        self.shift = self.shift == 0 ? 1 : 0
       }
-      self.typedAt = t
+      self.lastShiftPress = t
       if self.layout == 1 {
         self.render()
       } else {
         self.refreshLatinShift()
       }
     }
+    if layout != 1 { routeTaps(on: key) }
     key.accessibilityValue = shiftLabel
     shiftControl = key
     return key
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    if gestureRecognizer === glideGesture {
-      guard Settings.glideTyping, canPredictHere, tool == nil, page == 0, layout != 1,
-        let hit = touch.view as? DeckKey, latinKeys.contains(where: { $0.key === hit }) else { return false }
-      glideGesture.pitch = max(1, hit.bounds.width)
-      return true
-    }
-    guard let shiftControl, layout != 1, page == 0, !numericPage, !numericHost
+    guard gestureRecognizer === glideGesture, Settings.glideTyping, canPredictHere,
+      tool == nil, page == 0, layout != 1, let hit = touch.view as? DeckKey,
+      latinKeys.contains(where: { $0.key === hit }), hit.bounds.contains(touch.location(in: hit))
     else { return false }
-    return shiftControl.bounds.contains(touch.location(in: shiftControl))
+    glideGesture.pitch = max(1, hit.bounds.width)
+    return true
   }
 
   @objc private func handleGlide(_ gesture: LetterGlideRecognizer) {
@@ -1507,15 +1564,9 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     updateCandidates()
   }
 
-  @objc private func lockShift(_ gesture: UITapGestureRecognizer) {
-    guard gesture.state == .recognized, layout != 1, page == 0, !numericPage, !numericHost
-    else { return }
-    shift = 2
-    autoShiftSuppressed = false
-    refreshLatinShift()
-  }
-
   private func setPage(_ value: Int, numeric: Bool = false) {
+    orderedTaps.finishBeforeLayoutChange()
+    lastShiftPress = nil
     if hasEditor { finishEditorWord() } else { finishWord() }
     if numeric || numericPage { resetTyping() }
     page = value
@@ -1552,6 +1603,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       key.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
       key.accessibilityLabel = label
     }
+    routeTaps(on: key)
     returnControl = key
     updateReturnKey()
     return key
@@ -1591,6 +1643,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   private func spaceKey() -> DeckKey {
     let title = hasEditor || layout == 0 ? "space" : layouts[layout]
     let space = button(title, .letter) { self.insert(" ") }
+    routeTaps(on: space)
     space.titleLabel?.font = .systemFont(ofSize: 16)
     space.accessibilityLabel = "Space"
     space.accessibilityValue = layouts[layout]
@@ -1628,14 +1681,19 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     case .ended, .cancelled, .failed:
       guard cursorDrag != nil else { return }
       cursorDrag = nil
-      render()
+      if needsRenderAfterGesture { render() } else { refreshAfterBoundaryEdit() }
     default: break
     }
   }
 
   private func renderKeys() {
-    let keys = stack(.vertical, gap: 0)
+    let keys = KeyDeck()
+    keys.axis = .vertical
     keys.distribution = .fillEqually
+    keys.keyInGap = { [weak self, weak keys] point in
+      guard let self, let keys else { return nil }
+      return self.keyInGap(at: keys.convert(point, to: self.rows))
+    }
     rows.addArrangedSubview(keys)
     if numericPage {
       renderNumericKeys(in: keys)

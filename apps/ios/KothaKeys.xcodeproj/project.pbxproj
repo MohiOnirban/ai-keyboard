@@ -41,6 +41,7 @@
 		A10100000000000000000014 /* wordfreq.tsv in Resources */ = {isa = PBXBuildFile; fileRef = A10100000000000000000024 /* wordfreq.tsv */; };
 		A10100000000000000000015 /* wordfreq-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A10100000000000000000025 /* wordfreq-LICENSE.txt */; };
 		A10100000000000000000016 /* wordfreq-NOTICE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A10100000000000000000026 /* wordfreq-NOTICE.txt */; };
+		A10500000000000000000011 /* OrderedKeyTaps.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10500000000000000000021 /* OrderedKeyTaps.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -99,6 +100,7 @@
 		A10100000000000000000024 /* wordfreq.tsv */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; name = wordfreq.tsv; path = ../../shared/wordfreq.tsv; sourceTree = "<group>"; };
 		A10100000000000000000025 /* wordfreq-LICENSE.txt */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; name = wordfreq-LICENSE.txt; path = ../../shared/wordfreq-LICENSE.txt; sourceTree = "<group>"; };
 		A10100000000000000000026 /* wordfreq-NOTICE.txt */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; name = wordfreq-NOTICE.txt; path = ../../shared/wordfreq-NOTICE.txt; sourceTree = "<group>"; };
+		A10500000000000000000021 /* OrderedKeyTaps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrderedKeyTaps.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -142,6 +144,7 @@
 			children = (
 				2564F954CA4FF879C79E5E44 /* KeyboardController.swift */,
 				AA991122334FF879C79E5E44 /* KeyboardDesign.swift */,
+				A10500000000000000000021 /* OrderedKeyTaps.swift */,
 			);
 			name = Keyboard;
 			path = Keyboard;
@@ -372,6 +375,7 @@
 				28D415CFFA1A51432E58C8EE /* Service.swift in Sources */,
 				CD1494D753C92CDCF56F53C7 /* KeyboardController.swift in Sources */,
 				AA99112233C92CDCF56F53C7 /* KeyboardDesign.swift in Sources */,
+				A10500000000000000000011 /* OrderedKeyTaps.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -407,11 +411,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app.keyboard;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -440,11 +444,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app.keyboard;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -461,11 +465,11 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
@@ -610,11 +614,11 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 5;
+				CURRENT_PROJECT_VERSION = 6;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.1;
+				MARKETING_VERSION = 0.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;

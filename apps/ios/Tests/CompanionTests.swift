@@ -978,6 +978,165 @@ final class CompanionTests: XCTestCase {
     XCTAssertEqual(input.value as? String, "th")
   }
 
+  #if targetEnvironment(simulator)
+  func testRapidAdjacentReleasesKeepOriginalLetters() throws {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launch()
+    app.tabBars.buttons["Practice"].tap()
+    var input = app.textViews["Your message"]
+    input.tap()
+    let toolbar = app.buttons["Fix Grammar"]
+    if !toolbar.waitForExistence(timeout: 3) {
+      let globe = nextKeyboard(in: app)
+      for _ in 0..<3 {
+        guard globe.exists else { break }
+        globe.tap()
+        if toolbar.waitForExistence(timeout: 1.3) { break }
+      }
+    }
+    if !toolbar.exists {
+      app.launch()
+      configureKeyboard(in: app, fullAccess: false)
+      input = showExtension(in: app)
+    }
+    chooseLayout("English", in: app)
+    app.buttons["Tools"].tap()
+    app.buttons["dashboard-settings"].tap()
+    for label in ["Auto-capitalization", "Autocorrect"] {
+      let control = app.buttons[label]
+      if control.value as? String != "Off" { control.tap() }
+    }
+    app.buttons["Return to keyboard"].tap()
+
+    func key(_ label: String) -> XCUIElement {
+      app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)",
+        label, "candidate-")).firstMatch
+    }
+    func point(_ label: String, x: CGFloat = 0.5, y: CGFloat = 0.5) -> CGPoint {
+      let button = key(label)
+      XCTAssertTrue(button.exists)
+      let frame = button.frame
+      return CGPoint(x: frame.minX + frame.width * x, y: frame.minY + frame.height * y)
+    }
+    let origin = app.coordinate(withNormalizedOffset: .zero)
+    func tap(_ point: CGPoint) {
+      origin.withOffset(CGVector(dx: point.x - origin.screenPoint.x,
+        dy: point.y - origin.screenPoint.y)).tap()
+    }
+    key("t").tap()
+    key("g").tap()
+    XCTAssertEqual(input.value as? String, "tg")
+    app.buttons["Backspace"].tap()
+    tap(point("g", x: 0.94))
+    XCTAssertEqual(input.value as? String, "th")
+    for _ in 0..<2 { app.buttons["Backspace"].tap() }
+
+    func assertYouContacts() throws {
+      let entered = try XCTUnwrap(input.value as? String)
+      XCTAssertEqual(entered.first, "y")
+      XCTAssertEqual(entered.dropFirst().sorted(), Array("ou"))
+    }
+
+    // Y lands first, the O thumb exits its slot toward I, and U lifts before O.
+    key("y").tap()
+    XCTAssertEqual(input.value as? String, "y")
+    try overlap(point("o", x: 0.15), point("u"), firstEnd: point("i", x: 0.48))
+    try assertYouContacts()
+    for _ in 0..<3 { app.buttons["Backspace"].tap() }
+    key("y").tap()
+    try overlap(point("o"), point("u", x: 0.15), secondEnd: point("y", x: 0.48))
+    try assertYouContacts()
+    for _ in 0..<3 { app.buttons["Backspace"].tap() }
+
+    try overlap(point("n", x: 0.37), point("n", x: 0.63))
+    XCTAssertEqual(input.value as? String, "nn")
+    try overlap(point("d", x: 0.94), point("b"), firstEnd: point("f", x: 0.42))
+    XCTAssertEqual(input.value as? String, "nnb")
+
+    // The second row is inset by half a key, leaving uncovered deck at the edge.
+    tap(point("a", x: -0.1))
+    // The visible strip between rows lies within the full-height letter slots.
+    tap(point("g", y: 0.07))
+    XCTAssertEqual(input.value as? String, "nnbag")
+    app.buttons["123"].tap()
+    try overlap(point("1"), point("2"))
+    let symbols = try XCTUnwrap(input.value as? String)
+    XCTAssertEqual(String(symbols.dropLast(2)), "nnbag")
+    XCTAssertEqual(symbols.suffix(2).sorted(), Array("12"))
+    chooseLayout("বাংলা", in: app)
+    try overlap(point("ক"), point("খ"))
+    let bangla = try XCTUnwrap(input.value as? String)
+    XCTAssertEqual(String(bangla.dropLast(2)), symbols)
+    XCTAssertEqual(bangla.suffix(2).sorted(), "কখ".sorted())
+
+    chooseLayout("English", in: app)
+    app.buttons["Tools"].tap()
+    app.buttons["dashboard-settings"].tap()
+    let autocorrect = app.buttons["Autocorrect"]
+    if autocorrect.value as? String != "On" { autocorrect.tap() }
+    app.buttons["Return to keyboard"].tap()
+    app.buttons["Return"].tap()
+    for character in "are yuu" { key(character == " " ? "Space" : String(character)).tap() }
+    XCTAssertTrue((input.value as? String)?.hasSuffix("\nare yuu") == true)
+    app.buttons["Space"].tap()
+    XCTAssertTrue((input.value as? String)?.hasSuffix("\nare you ") == true)
+    app.buttons["Undo · yuu"].tap()
+    XCTAssertTrue((input.value as? String)?.hasSuffix("\nare yuu ") == true)
+  }
+
+  private func overlap(
+    _ first: CGPoint, _ second: CGPoint, firstEnd: CGPoint? = nil, secondEnd: CGPoint? = nil
+  ) throws {
+    // Staggered starts make this XCTest simulator API emit an extra contact.
+    // Start together and lift separately to exercise genuine concurrent delivery.
+    // The host queue checks use distinct start times to verify ordering.
+    let alloc = NSSelectorFromString("alloc")
+    func allocate(_ name: String) throws -> NSObject {
+      let type = try XCTUnwrap(NSClassFromString(name))
+      let object = (type as AnyObject).perform(alloc)?.takeRetainedValue()
+      return try XCTUnwrap(object as? NSObject)
+    }
+
+    let event = try allocate("XCSynthesizedEventRecord")
+    let eventInit = NSSelectorFromString("initWithName:")
+    _ = event.perform(eventInit, with: "Keyboard rollover")
+    let add = NSSelectorFromString("addPointerEventPath:")
+    let start = NSSelectorFromString("initForTouchAtPoint:offset:")
+    let lift = NSSelectorFromString("liftUpAtOffset:")
+    let move = NSSelectorFromString("moveToPoint:atOffset:")
+    typealias StartTouch = @convention(c) (NSObject, Selector, CGPoint, Double) -> Unmanaged<NSObject>?
+    typealias LiftTouch = @convention(c) (NSObject, Selector, Double) -> Void
+    typealias MoveTouch = @convention(c) (NSObject, Selector, CGPoint, Double) -> Void
+
+    for (point, end, down, up) in [(first, firstEnd, 0.0, 0.16), (second, secondEnd, 0.0, 0.09)] {
+      let path = try allocate("XCPointerEventPath")
+      let startTouch = unsafeBitCast(path.method(for: start), to: StartTouch.self)
+      XCTAssertNotNil(startTouch(path, start, point, down))
+      if let end {
+        let moveTouch = unsafeBitCast(path.method(for: move), to: MoveTouch.self)
+        moveTouch(path, move, end, (down + up) / 2)
+      }
+      let liftTouch = unsafeBitCast(path.method(for: lift), to: LiftTouch.self)
+      liftTouch(path, lift, up)
+      _ = event.perform(add, with: path)
+    }
+    let sessionType = try XCTUnwrap(NSClassFromString("XCTRunnerDaemonSession"))
+    let session = try XCTUnwrap((sessionType as AnyObject)
+      .perform(NSSelectorFromString("sharedSession"))?.takeUnretainedValue() as? NSObject)
+    let send = NSSelectorFromString("synthesizeEvent:completion:")
+    typealias SendEvent = @convention(c)
+      (NSObject, Selector, NSObject, @escaping @convention(block) (Bool, NSError?) -> Void) -> Void
+    let sendEvent = unsafeBitCast(session.method(for: send), to: SendEvent.self)
+    let finished = expectation(description: "Simulator delivered overlapping touch paths")
+    sendEvent(session, send, event) { success, error in
+      XCTAssertTrue(success, error?.localizedDescription ?? "XCTest event delivery failed")
+      finished.fulfill()
+    }
+    wait(for: [finished], timeout: 10)
+  }
+  #endif
+
   func testAdvancedTouchSegmentationAndVoiceHandoff() {
     continueAfterFailure = false
     let app = XCUIApplication()

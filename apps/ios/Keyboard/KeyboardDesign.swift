@@ -49,48 +49,138 @@ final class KeyLane: UIView {
   }
 }
 
+// The slots normally meet. Where an inset row leaves an uncovered point, let a
+// nearby letter receive the original coordinates without extending any control.
+final class KeyDeck: UIStackView {
+  var keyInGap: ((CGPoint) -> DeckKey?)?
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let target = super.hitTest(point, with: event)
+    guard target != nil, !(target is UIControl), event?.type == .touches else { return target }
+    return keyInGap?(point) ?? target
+  }
+}
+
 final class DeckKey: UIButton {
+  struct Press {
+    let point: CGPoint
+    let time: TimeInterval
+    var usesTouchDown = false
+  }
+
+  private struct TrackingPress {
+    let press: Press
+    let token: OrderedKeyTaps.Token
+    var letterRelease: LetterReleaseRegion?
+    var drifted = false
+  }
+
+  static var usesAccessibleInput: Bool {
+    UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+  }
+
   let face = UIView(), hint = UILabel()
   var alternate: (() -> Void)?
   var isTypingKey = false
-  var observesPhysicalTap = false
-  private var tapStart: (point: CGPoint, time: TimeInterval)?
-  private(set) var physicalTap: CGPoint?
+  var usesLetterReleaseRegion = false
+  weak var orderedTaps: OrderedKeyTaps? {
+    didSet { isMultipleTouchEnabled = orderedTaps != nil }
+  }
+  private var presses: [ObjectIdentifier: TrackingPress] = [:]
+  private(set) var committedPress: Press?
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    tapStart = nil
-    if observesPhysicalTap, touches.count == 1, let touch = touches.first, touch.type == .direct {
-      tapStart = (touch.location(in: self), touch.timestamp)
+    guard let orderedTaps, !Self.usesAccessibleInput else {
+      super.touchesBegan(touches, with: event)
+      return
     }
-    super.touchesBegan(touches, with: event)
+    let direct = touches.filter { $0.type == .direct }
+    for touch in direct {
+      let point = touch.location(in: self)
+      presses[ObjectIdentifier(touch)] = TrackingPress(
+        press: Press(point: point, time: touch.timestamp),
+        token: orderedTaps.begin(at: touch.timestamp),
+        letterRelease: usesLetterReleaseRegion ? LetterReleaseRegion(slot: bounds, touchDown: point) : nil)
+    }
+    if !direct.isEmpty {
+      isHighlighted = true
+      showPreview()
+    }
+    let native = touches.subtracting(direct)
+    if !native.isEmpty { super.touchesBegan(native, with: event) }
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-    if let touch = touches.first, !remainsTap(touch.location(in: self)) { tapStart = nil }
-    super.touchesMoved(touches, with: event)
+    let native = touches.filter { touch in
+      let id = ObjectIdentifier(touch)
+      guard var tracking = presses[id] else { return true }
+      if tracking.letterRelease != nil {
+        for sample in event?.coalescedTouches(for: touch) ?? [touch] {
+          tracking.letterRelease?.record(sample.location(in: self))
+        }
+        tracking.drifted = tracking.letterRelease?.accepts(rollover: tracking.token.overlapped) == false
+      } else if !nearStart(touch.location(in: self), tracking.press) {
+        tracking.drifted = true
+      }
+      presses[id] = tracking
+      return false
+    }
+    if !native.isEmpty { super.touchesMoved(native, with: event) }
+    if !presses.isEmpty {
+      isHighlighted = presses.values.contains { !$0.drifted }
+      if !isHighlighted { hidePreview() }
+    }
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    if let start = tapStart, touches.count == 1, let touch = touches.first,
-      (event?.allTouches?.count ?? 1) == 1, touch.timestamp - start.time < 0.4,
-      remainsTap(touch.location(in: self)), bounds.contains(start.point) {
-      physicalTap = start.point
-    }
-    super.touchesEnded(touches, with: event)
-    physicalTap = nil
-    tapStart = nil
+    finish(touches, cancelled: false, with: event)
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-    tapStart = nil
-    super.touchesCancelled(touches, with: event)
+    finish(touches, cancelled: true, with: event)
   }
 
-  private func remainsTap(_ point: CGPoint) -> Bool {
-    guard let start = tapStart else { return false }
-    return abs(point.x - start.point.x) <= bounds.width * 0.23
-      && abs(point.y - start.point.y) <= bounds.height * 0.23
+  private func finish(_ touches: Set<UITouch>, cancelled: Bool, with event: UIEvent?) {
+    var native = touches
+    for touch in touches {
+      let id = ObjectIdentifier(touch)
+      guard var tracking = presses.removeValue(forKey: id) else { continue }
+      native.remove(touch)
+      var press = tracking.press
+      let end = touch.location(in: self)
+      let quick = touch.timestamp - press.time < 0.4
+      tracking.letterRelease?.record(end)
+      let acceptsLetterTap = tracking.letterRelease?.accepts(rollover: quick && tracking.token.overlapped)
+      press.usesTouchDown = quick && acceptsLetterTap == true
+      let outside = !bounds.contains(end)
+      let drifted = tracking.drifted || !nearStart(end, press)
+      if cancelled || acceptsLetterTap == false
+        || (outside && !press.usesTouchDown && (drifted || !quick)) {
+        orderedTaps?.finish(tracking.token)
+      } else {
+        orderedTaps?.finish(tracking.token) { [weak self] in
+          guard let self, self.window != nil, self.isEnabled else { return }
+          self.committedPress = press
+          self.sendActions(for: .touchUpInside)
+          self.committedPress = nil
+        }
+      }
+    }
+    if !native.isEmpty {
+      if cancelled { super.touchesCancelled(native, with: event) }
+      else { super.touchesEnded(native, with: event) }
+    }
+    if native.count != touches.count {
+      isHighlighted = presses.values.contains { !$0.drifted }
+      if !isHighlighted { hidePreview() }
+    }
   }
+
+  private func nearStart(_ end: CGPoint, _ press: Press) -> Bool {
+    abs(end.x - press.point.x) <= min(bounds.width, bounds.height) * 0.23
+      && abs(end.y - press.point.y) <= bounds.height * 0.23
+  }
+
   private let kind: Kind
   private weak var previewHost: UIView?
   private var previewText: String?
@@ -135,7 +225,8 @@ final class DeckKey: UIButton {
     previewHost = host
     previewText = text
     addTarget(self, action: #selector(showPreview), for: .touchDown)
-    addTarget(self, action: #selector(hidePreview), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
+    addTarget(self, action: #selector(hideNativePreview),
+      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
   }
 
   func setPreviewText(_ text: String) { previewText = text }
@@ -163,14 +254,23 @@ final class DeckKey: UIButton {
     preview = bubble
   }
 
-  @objc private func hidePreview() {
+  @objc private func hideNativePreview() {
+    if committedPress == nil { hidePreview() }
+  }
+
+  private func hidePreview() {
     preview?.removeFromSuperview()
     preview = nil
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { hidePreview() }
+    if window == nil {
+      let abandoned = presses.values.map(\.token)
+      presses.removeAll()
+      for token in abandoned { orderedTaps?.finish(token) }
+      hidePreview()
+    }
   }
 
   @objc func held(_ recognizer: UILongPressGestureRecognizer) {

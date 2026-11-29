@@ -2,7 +2,7 @@ package com.kothakeys.keyboard
 
 internal class TypingHistory(serialized: String = "") {
     private data class Entry(val tag: String, val word: String)
-    private data class Observation(val display: String, val count: Int)
+    private data class Observation(val display: String, val count: Int, val accepted: Boolean)
     private data class Rejection(val entry: Entry, val suggestion: String)
 
     private val words = linkedMapOf<Entry, Observation>()
@@ -19,11 +19,13 @@ internal class TypingHistory(serialized: String = "") {
                 putPair(Entry(fields[1], first) to second, count)
                 return@forEach
             }
-            if (fields.size != 4 || fields[1] !in tags) return@forEach
+            val accepted = fields.size == 5 && fields[0] == "word" && fields[4] == "accepted"
+            if ((!accepted && fields.size != 4) || fields[1] !in tags) return@forEach
             val display = safeWord(fields[2]) ?: return@forEach
             val entry = Entry(fields[1], OfflinePrediction.wordKey(display))
             when (fields[0]) {
-                "word" -> fields[3].toIntOrNull()?.takeIf { it in 1..255 }?.let { put(entry, Observation(display, it)) }
+                "word" -> fields[3].toIntOrNull()?.takeIf { it in 1..255 }
+                    ?.let { put(entry, Observation(display, it, accepted)) }
                 "reject" -> safeCorrection(fields[3])?.let { put(Rejection(entry, OfflinePrediction.wordKey(it))) }
             }
         }
@@ -35,8 +37,9 @@ internal class TypingHistory(serialized: String = "") {
         val existing = words[key]
         val count = ((existing?.count ?: 0) + if (accepted) 3 else 1).coerceAtMost(255)
         val spelling = if (accepted || existing == null) display else existing.display
-        if (existing == Observation(spelling, count)) return false
-        put(key, Observation(spelling, count))
+        val observation = Observation(spelling, count, accepted || existing?.accepted == true)
+        if (existing == observation) return false
+        put(key, observation)
         return true
     }
 
@@ -80,11 +83,17 @@ internal class TypingHistory(serialized: String = "") {
         }.associate { (_, value) -> value.display to value.count },
         rejected = rejections.filter { it.entry.tag == language.predictionTag }
             .groupBy({ it.entry.word }, Rejection::suggestion).mapValues { (_, suggestions) -> suggestions.toSet() },
+        accepted = words.filter { (entry, observation) -> entry.tag == language.predictionTag && observation.accepted }
+            .keys.mapTo(mutableSetOf()) { it.word },
     )
 
     fun serialized() = buildString {
         for ((key, count) in pairs) append("pair\t${key.first.tag}\t${key.first.word}\t${key.second}\t$count\n")
-        for ((entry, value) in words) append("word\t${entry.tag}\t${value.display}\t${value.count}\n")
+        for ((entry, value) in words) {
+            append("word\t${entry.tag}\t${value.display}\t${value.count}")
+            if (value.accepted) append("\taccepted")
+            append('\n')
+        }
         for ((entry, suggestion) in rejections) append("reject\t${entry.tag}\t${entry.word}\t$suggestion\n")
     }
 

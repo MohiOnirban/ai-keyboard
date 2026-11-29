@@ -1,5 +1,6 @@
 package com.kothakeys.keyboard
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -55,6 +56,47 @@ class OfflinePredictionTest {
         assertEquals("I'm", model.autocorrect(english, "im", context))
         assertEquals("don't", model.autocorrect(english, "dont", emptySet()))
         assertEquals("didn't", model.spelling(english, "didnt", emptySet()).first())
+    }
+
+    @Test fun bundledCorrectionsLeadForClearMidSentenceMisspellings() {
+        val shipped = shippedModel
+        for ((before, raw, corrected) in listOf(
+            Triple("hey ", "im", "I'm"),
+            Triple("hey ", "Im", "I'm"),
+            Triple("I was ", "tbere", "there"),
+            Triple("at ", "tbe", "the"),
+            Triple("by few ", "minues", "minutes"),
+        )) {
+            val context = OfflinePrediction.contextBefore(before)
+            assertEquals(before + raw, corrected, shipped.autocorrect(english, raw, context))
+            assertEquals(listOf(corrected, raw), shipped.suggestions(english, raw, context).take(2))
+        }
+    }
+
+    @Test fun offersShortOmissionWhilePreservingDeliberateForms() {
+        val context = OfflinePrediction.contextBefore("in the ")
+        assertTrue("gym" in shippedModel.suggestions(english, "gm", context))
+        assertNull(shippedModel.autocorrect(english, "GM", context))
+        assertNull(shippedModel.autocorrect(english, "bored", OfflinePrediction.contextBefore("I was ")))
+        assertNull(shippedModel.autocorrect(english, "Imran", OfflinePrediction.contextBefore("hey ")))
+        assertNull(shippedModel.autocorrect(english, "Tbere", OfflinePrediction.contextBefore("hey ")))
+        assertNull(shippedModel.autocorrect(english, "kortesi", context))
+    }
+
+    @Test fun passiveContractionHistoryDoesNotOverrideExplicitChoicesAndUndo() {
+        val context = OfflinePrediction.contextBefore("hey ")
+        val legacy = TypingHistory("word\ten\tIm\t2\n")
+        assertEquals("I'm", shippedModel.autocorrect(english, "Im", context, legacy.profile(english, emptySet())))
+        val history = TypingHistory()
+        repeat(3) { history.record(english, "Im", accepted = false) }
+        assertEquals("I'm", shippedModel.autocorrect(english, "Im", context, history.profile(english, emptySet())))
+        assertNull(shippedModel.autocorrect(english, "Im", context, history.profile(english, setOf("Im"))))
+        val undone = TypingHistory(history.serialized())
+        undone.reject(english, "Im", "I'm")
+        assertNull(shippedModel.autocorrect(english, "Im", context, undone.profile(english, emptySet())))
+        history.record(english, "Im", accepted = true)
+        val restored = TypingHistory(history.serialized())
+        assertNull(shippedModel.autocorrect(english, "Im", context, restored.profile(english, emptySet())))
     }
 
     @Test fun wholePhraseAndTwoEditCorrectionUseFrequencyAndContext() {
@@ -220,5 +262,15 @@ class OfflinePredictionTest {
         assertEquals(listOf("kortesi"), model.suggestions(banglish, "kortesi", profile = history.profile(banglish, emptySet())))
         assertTrue("NovaName" !in model.suggestions(banglish, "nov", profile = history.profile(banglish, emptySet())))
         assertEquals(englishProfile, TypingHistory(history.serialized()).profile(english, emptySet()))
+    }
+
+    private companion object {
+        val shippedModel by lazy {
+            val shared = generateSequence(File(".").canonicalFile) { it.parentFile }
+                .map { File(it, "shared") }.first { File(it, "wordfreq.tsv").isFile }
+            File(shared, "predict.tsv").useLines { corpus ->
+                File(shared, "wordfreq.tsv").useLines { frequencies -> OfflinePrediction(corpus, frequencies) }
+            }
+        }
     }
 }

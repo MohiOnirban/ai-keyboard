@@ -18,9 +18,12 @@ internal data class PredictionProfile(
     val dictionary: Set<String> = emptySet(),
     val learned: Map<String, Int> = emptyMap(),
     val rejected: Map<String, Set<String>> = emptyMap(),
+    val accepted: Set<String> = emptySet(),
 ) {
-    private val known = (dictionary + learned.keys).map(OfflinePrediction::wordKey).toSet()
-    fun keeps(word: String) = word in known
+    private val explicit = (dictionary + accepted).map(OfflinePrediction::wordKey).toSet()
+    private val observed = learned.keys.map(OfflinePrediction::wordKey).toSet()
+    fun explicitlyKeeps(word: String) = word in explicit
+    fun keeps(word: String) = explicitlyKeeps(word) || word in observed
     fun rejects(original: String, candidate: String) = rejected[original]?.contains(candidate) == true
 }
 
@@ -292,14 +295,17 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
         if (word.length > 1 && word == word.uppercase(Locale.ROOT) || word.drop(1).any(Char::isUpperCase)) return null
         val key = wordKey(word)
         if (profile.rejects(key, wordKey(best.word)) || key in languages.getValue("banglish").words) return null
-        if (word.firstOrNull()?.isUpperCase() == true && related.start.isEmpty()) return null
+        val literalFrequency = data.words[key] ?: 0
+        val clearFirstPerson = best.edit == Edit.Apostrophe && isFirstPersonContraction(best.word) &&
+            literalFrequency < 12_000 && key !in data.authored
+        if (word.firstOrNull()?.isUpperCase() == true && related.start.isEmpty() && !clearFirstPerson) return null
+        if (profile.keeps(key) && !clearFirstPerson) return null
         val margin = best.score - (options.getOrNull(1)?.score ?: 0.0)
         val pairUses = related.pair[best.word] ?: 0
         val previousUses = related.previous[best.word] ?: 0
         val strongContext = pairUses >= 1 || previousUses >= 2
         val grammatical = best.edit == Edit.Apostrophe && isRegularContraction(best.word)
         if (best.edit != Edit.Split && !grammatical && !strongContext && options.any { it.edit == Edit.Split }) return null
-        val literalFrequency = data.words[key] ?: 0
         if (literalFrequency > 0 && best.edit != Edit.Split) {
             if (best.edit != Edit.Apostrophe || literalFrequency >= 50_000 || key in data.authored ||
                 word.none(Char::isLowerCase)) return null
@@ -318,16 +324,25 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
             Edit.Apostrophe -> (best.frequency >= 2 || grammatical) && margin >= 3
             Edit.Transposed -> key.length >= 3 && best.frequency >= 2 && margin >= 2
             Edit.Repeated -> key.length >= 4 && best.frequency >= 5 && margin >= 2
-            Edit.InsertDelete, Edit.Neighbor, Edit.Substitute -> key.length >= 4 &&
-                ((strongContext || (related.following[best.word] ?: 0) > 0) && margin >= 3 ||
-                 key.length >= 6 && best.frequency >= 1_000 && margin >= 6 ||
-                 best.edit == Edit.InsertDelete && best.word.length == key.length + 1 && best.frequency >= 10_000 && margin >= 8)
+            Edit.InsertDelete, Edit.Neighbor, Edit.Substitute -> {
+                val commonNeighbor = best.edit == Edit.Neighbor && key.length >= 3 &&
+                    best.frequency >= 100_000 && margin >= 6
+                val missingLetter = best.edit == Edit.InsertDelete && best.word.length == key.length + 1 &&
+                    (best.frequency >= 10_000 && margin >= 8 ||
+                        key.length >= 6 && best.frequency >= 50_000 && margin >= 4.5)
+                commonNeighbor || key.length >= 4 &&
+                    ((strongContext || (related.following[best.word] ?: 0) > 0) && margin >= 3 ||
+                        key.length >= 6 && best.frequency >= 1_000 && margin >= 6 || missingLetter)
+            }
             Edit.DoubleEdit -> key.length >= 7 && best.frequency >= 5_000 && margin >= 3
             Edit.Split -> best.frequency >= 2 && margin >= 3 &&
                 (options.none { it.edit != Edit.Split && it.frequency >= 2_000 } || best.word.count { it == ' ' } >= 2)
         }
         return best.takeIf { confident }
     }
+
+    private fun isFirstPersonContraction(word: String) =
+        word.startsWith("i'") && word.substring(2) in setOf("m", "d", "ll", "ve")
 
     // These grammatical forms are productive even when a particular sentence is absent from the corpus.
     private fun isRegularContraction(word: String): Boolean {
@@ -343,7 +358,7 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
     private fun edits(
         language: TypingLanguage, key: String, data: LanguageData, related: Related, profile: PredictionProfile,
     ): List<RankedEdit> {
-        if (key.length !in 2..MAX_EDIT_LENGTH || profile.keeps(key)) {
+        if (key.length !in 2..MAX_EDIT_LENGTH || profile.explicitlyKeeps(key)) {
             return emptyList()
         }
         if (language == TypingLanguage.English && key.any { it !in 'a'..'z' && it != '\'' }) return emptyList()
@@ -355,6 +370,18 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
         }
         if (language == TypingLanguage.English) {
             for (word in data.apostrophes[key].orEmpty()) add(word, Edit.Apostrophe)
+        }
+        if (profile.keeps(key)) return ranked.values.filter { isFirstPersonContraction(it.word) }
+            .sortedByDescending(RankedEdit::score)
+        // Two-letter forms are often abbreviations. Offer an internal omission as a choice only.
+        if (language == TypingLanguage.English && key.length == 2 && (data.words[key] ?: 0) < 1_000 &&
+            key.all { it in 'a'..'z' } && key !in languages.getValue("banglish").words &&
+            (related.previous.isNotEmpty() || related.following.isNotEmpty())) {
+            for (letter in 'a'..'z') {
+                val word = "${key[0]}$letter${key[1]}"
+                val count = data.words[word] ?: continue
+                if (count >= 5_000 && !profile.rejects(key, word)) add(word, Edit.InsertDelete, count)
+            }
         }
         if (language == TypingLanguage.English && related.allowSegmentation && key.length >= 5 &&
             (data.words[key] ?: 0) < 2_000 && key !in data.authored &&

@@ -53,10 +53,43 @@ final class DeckKey: UIButton {
   let face = UIView(), hint = UILabel()
   var alternate: (() -> Void)?
   var isTypingKey = false
-  var observeTap: ((CGPoint) -> Void)?
+  var observesPhysicalTap = false
+  private var tapStart: (point: CGPoint, time: TimeInterval)?
+  private(set) var physicalTap: CGPoint?
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    if let touch = touches.first { observeTap?(touch.location(in: self)) }
+    tapStart = nil
+    if observesPhysicalTap, touches.count == 1, let touch = touches.first, touch.type == .direct {
+      tapStart = (touch.location(in: self), touch.timestamp)
+    }
     super.touchesBegan(touches, with: event)
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch = touches.first, !remainsTap(touch.location(in: self)) { tapStart = nil }
+    super.touchesMoved(touches, with: event)
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let start = tapStart, touches.count == 1, let touch = touches.first,
+      (event?.allTouches?.count ?? 1) == 1, touch.timestamp - start.time < 0.4,
+      remainsTap(touch.location(in: self)), bounds.contains(start.point) {
+      physicalTap = start.point
+    }
+    super.touchesEnded(touches, with: event)
+    physicalTap = nil
+    tapStart = nil
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    tapStart = nil
+    super.touchesCancelled(touches, with: event)
+  }
+
+  private func remainsTap(_ point: CGPoint) -> Bool {
+    guard let start = tapStart else { return false }
+    return abs(point.x - start.point.x) <= bounds.width * 0.23
+      && abs(point.y - start.point.y) <= bounds.height * 0.23
   }
   private let kind: Kind
   private weak var previewHost: UIView?

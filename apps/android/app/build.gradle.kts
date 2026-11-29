@@ -23,8 +23,8 @@ android {
         applicationId = "com.kothakeys.keyboard"
         minSdk = 24
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.3.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -92,7 +92,7 @@ abstract class CopyPhoneticAssets : DefaultTask() {
 val copyPhonetic = tasks.register<CopyPhoneticAssets>("copyPhoneticAssets") {
     rules.set(rootProject.file("../../shared/phonetic.json"))
     predictions.set(rootProject.file("../../shared/predict.tsv"))
-    lexicon.from(listOf("wordfreq.tsv", "wordfreq-NOTICE.txt", "wordfreq-LICENSE.txt").map {
+    lexicon.from(listOf("touch-language.tsv", "wordfreq.tsv", "wordfreq-NOTICE.txt", "wordfreq-LICENSE.txt").map {
         rootProject.file("../../shared/$it")
     })
     avro.set(rootProject.file("../../shared/avro"))

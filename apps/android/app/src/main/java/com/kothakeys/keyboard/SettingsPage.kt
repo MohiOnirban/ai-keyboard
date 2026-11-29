@@ -150,7 +150,7 @@ internal fun SettingsPage(
         Toggle("Voice typing", saved.voiceTyping) { settings.voiceTyping = it; version++ }
         Toggle("Personalized learning", saved.learning) { settings.learning = it; version++ }
         Text("Press Backspace or tap Undo immediately to restore the original word.")
-        Text("When enabled, words and correction choices from supported text fields stay on this device. Private and specialized fields are excluded.")
+        Text("When enabled, words, correction choices and average tap offsets from supported fields stay on this device. Private and specialized fields are excluded.")
         OutlinedButton(enabled = saved.hasLearnedTyping, onClick = { confirmation = "learning" }) { Text("Clear learned typing") }
     }
     DictionarySettings(settings)
@@ -219,7 +219,7 @@ internal fun SettingsPage(
             else -> "Revoke this AI session?"
         }
         val explanation = when (action) {
-            "learning" -> "This clears learned words and correction choices on this device."
+            "learning" -> "This clears learned words, correction choices and tap offsets on this device."
             "preferences" -> "This resets your keyboard and writing preferences, personal dictionary and learned typing."
             else -> "This revokes this installation’s current AI credential. It requires a connection to the service."
         }

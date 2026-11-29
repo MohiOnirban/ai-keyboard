@@ -131,12 +131,24 @@ internal class KeyboardViews(val context: Context, val colors: KeyboardColors, h
         icon: ToolbarIcon, description: String = icon.description,
         function: Boolean = true, accented: Boolean = false, face: TypingKeyFace = TypingKeyFace.Regular,
         action: () -> Unit,
-    ): View = button(description, action).apply {
+    ): View = button(description, action).also { updateTypingIcon(it, icon, function, accented, face) }
+
+    fun updateTypingIcon(
+        key: View, icon: ToolbarIcon, function: Boolean = true, accented: Boolean = false,
+        face: TypingKeyFace = TypingKeyFace.Regular,
+    ) {
+        val frame = key as FrameLayout
         val fill = if (accented) colors.accent else if (function) colors.function else colors.key
-        background = typingBackground(fill, face)
+        frame.background = typingBackground(fill, face)
         val glyph = ToolbarGlyph(context, icon, if (accented) colors.onAccent else colors.ink, stroke = 2f)
         glyph.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        addView(glyph, FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER))
+        frame.removeAllViews()
+        frame.addView(glyph, FrameLayout.LayoutParams(dp(23), dp(23), Gravity.CENTER))
+    }
+
+    fun updateTypingKeyTitle(key: View, title: String) {
+        key.contentDescription = title
+        ((key as FrameLayout).getChildAt(0) as TextView).text = title
     }
 
     private fun typingBackground(color: Int, face: TypingKeyFace): InsetDrawable {

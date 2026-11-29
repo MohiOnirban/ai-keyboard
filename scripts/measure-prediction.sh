@@ -6,6 +6,17 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 dataset=${2:-shared/tests/typing-evaluation.tsv}
 platform=${1:-}
+if [[ "$platform" == *-touch ]]; then
+  dataset=${2:-$work/taps.tsv}
+  if [[ -z ${2:-} ]]; then
+    python3 scripts/touch-evaluation.py > "$dataset"
+  fi
+fi
+measure_touch() {
+  local decisions=$2
+  "$1" "$dataset" > "$decisions"
+  python3 scripts/touch-evaluation.py results "$decisions"
+}
 if [[ "$platform" == *-glide ]]; then
   dataset=${2:-$work/glide.tsv}
   if [[ -z ${2:-} ]]; then
@@ -13,6 +24,12 @@ if [[ "$platform" == *-glide ]]; then
   fi
 fi
 case "$platform" in
+  ios-touch)
+    xcrun swiftc -O -module-cache-path "$work/cache" apps/ios/Common/TouchResolver.swift \
+      apps/ios/Tests/TouchReplay.swift -o "$work/measure"
+    replay() { "$work/measure" shared/touch-language.tsv "$1"; }
+    measure_touch replay "${3:-$work/decisions.tsv}"
+    ;;
   ios-glide)
     xcrun swiftc -O -module-cache-path "$work/cache" apps/ios/Common/GlideDecoder.swift \
       shared/tests/prediction/GlideMeasure.swift -o "$work/measure"
@@ -23,7 +40,7 @@ case "$platform" in
       shared/tests/prediction/Measure.swift -o "$work/measure"
     /usr/bin/time -l "$work/measure" shared/predict.tsv "$dataset" shared/wordfreq.tsv
     ;;
-  android|android-glide)
+  android|android-glide|android-touch)
     gradle_modules=${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2/files-2.1
     compiler_jars=(
       "$gradle_modules"/org.jetbrains.kotlin/kotlin-compiler-embeddable/2.2.10/*/*.jar
@@ -39,6 +56,14 @@ case "$platform" in
       "$gradle_modules"/org.json/json/20250517/*/*.jar
     )
     android=apps/android/app/src/main/java/com/kothakeys/keyboard
+    if [[ "$platform" == android-touch ]]; then
+      java -cp "${(j.:.)compiler_jars}" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
+        -jvm-target 17 -no-stdlib -no-reflect -cp "${(j.:.)runtime_jars}" -d "$work/measure.jar" \
+        "$android/AdaptiveTouch.kt" tools/touch-replay/TouchReplay.kt
+      replay() { java -cp "$work/measure.jar:${(j.:.)runtime_jars}" com.kothakeys.keyboard.TouchReplayKt shared/touch-language.tsv "$1"; }
+      measure_touch replay "${3:-$work/decisions.tsv}"
+      exit
+    fi
     if [[ "$platform" == android-glide ]]; then
       java -cp "${(j.:.)compiler_jars}" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
         -jvm-target 17 -no-stdlib -no-reflect -cp "${(j.:.)runtime_jars}" -d "$work/measure.jar" \
@@ -54,7 +79,7 @@ case "$platform" in
       shared/predict.tsv "$dataset" shared/wordfreq.tsv
     ;;
   *)
-    printf '%s\n' 'Usage: zsh scripts/measure-prediction.sh {ios|android|ios-glide|android-glide} [dataset.tsv]' >&2
+    printf '%s\n' 'Usage: zsh scripts/measure-prediction.sh {ios|android|ios-glide|android-glide|ios-touch|android-touch} [dataset.tsv] [touch-decisions.tsv]' >&2
     exit 2
     ;;
 esac

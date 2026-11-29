@@ -228,13 +228,14 @@ struct Preferences: View {
         }
         Section("Personalized learning") {
           Toggle("Learn from typing", isOn: $typingLearning)
-          Text("With Full Access, the keyboard can remember individual words and accepted or undone suggestions on this device. You can turn learning off or clear its history here.")
+            .onChange(of: typingLearning) { _, enabled in if !enabled { Settings.clearTouchCalibration() } }
+          Text("Tap calibration stores only key offsets and counts on this device. With Full Access, KothaKey can also learn words. Turning learning off clears calibration the next time the keyboard opens.")
             .font(.footnote)
           Button("Clear learned words", role: .destructive) { confirmClearHistory = true }
-            .confirmationDialog("Clear learned words?", isPresented: $confirmClearHistory) {
+            .confirmationDialog("Clear learned words and tap calibration?", isPresented: $confirmClearHistory) {
               Button("Clear learned words", role: .destructive) {
                 Settings.clearTypingHistory()
-                status = "Learned words cleared."
+                status = "Learned words cleared. Calibration resets when the keyboard next opens."
               }
             }
         }
@@ -259,6 +260,7 @@ struct Preferences: View {
           }
           Button("Clear preferences") {
             Settings.prefs.removePersistentDomain(forName: Settings.group)
+            Settings.clearTouchCalibration()
             version = UUID()
             status = "Preferences cleared."
           }

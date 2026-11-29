@@ -69,7 +69,57 @@ enum Settings {
   static func saveTypingHistory(_ history: TypingHistory) {
     if learning, let data = try? JSONEncoder().encode(history) { prefs.set(data, forKey: historyKey) }
   }
-  static func clearTypingHistory() { prefs.removeObject(forKey: historyKey) }
+  static func clearTypingHistory() {
+    prefs.removeObject(forKey: historyKey)
+    clearTouchCalibration()
+  }
+
+  static var touchCalibrationRevision: String { Self.get("touchCalibrationRevision", "initial") }
+
+  // Keep the profile in the keyboard's own sandbox, including without Full Access.
+  private static var touchCalibrationFolder: URL? {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("TouchCalibration", isDirectory: true)
+  }
+
+  private static func touchCalibrationFile(_ revision: String) -> URL? {
+    touchCalibrationFolder?.appendingPathComponent(revision + ".json")
+  }
+
+  static func purgeStaleTouchCalibration() {
+    guard let folder = touchCalibrationFolder, let files = try? FileManager.default.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: nil) else { return }
+    let currentFile = learning ? touchCalibrationFile(touchCalibrationRevision) : nil
+    for file in files where file != currentFile { try? FileManager.default.removeItem(at: file) }
+  }
+
+  static func readTouchCalibration(_ revision: String) -> [String: TouchCalibration] {
+    guard learning, revision == touchCalibrationRevision, let file = touchCalibrationFile(revision),
+      let data = try? Data(contentsOf: file), data.count <= 128 * 1024, revision == touchCalibrationRevision
+    else { return [:] }
+    return (try? JSONDecoder().decode([String: TouchCalibration].self, from: data)) ?? [:]
+  }
+
+  static func saveTouchCalibration(_ profiles: [String: TouchCalibration], revision: String) -> Bool {
+    guard learning, revision == touchCalibrationRevision, let file = touchCalibrationFile(revision),
+      let data = try? JSONEncoder().encode(profiles) else { return false }
+    var folder = file.deletingLastPathComponent()
+    do {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try folder.setResourceValues(values)
+      try data.write(to: file, options: [.atomic, .completeFileProtection])
+      if !learning || revision != touchCalibrationRevision {
+        try? FileManager.default.removeItem(at: file)
+      }
+      return true
+    } catch { return false }
+  }
+
+  static func clearTouchCalibration() {
+    prefs.set(UUID().uuidString, forKey: "touchCalibrationRevision")
+  }
   static var personalWords: [String] { prefs.stringArray(forKey: "personalWords") ?? [] }
   static var favorites: [String] {
     prefs.stringArray(forKey: "favorites") ?? ["Funny", "Respectful", "Romantic"]

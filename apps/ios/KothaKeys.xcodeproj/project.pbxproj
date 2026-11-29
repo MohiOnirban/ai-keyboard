@@ -34,6 +34,9 @@
 		A10300000000000000000011 /* GlideDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10300000000000000000021 /* GlideDecoder.swift */; };
 		A10100000000000000000012 /* Predictor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10100000000000000000021 /* Predictor.swift */; };
 		A10300000000000000000012 /* GlideDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10300000000000000000021 /* GlideDecoder.swift */; };
+		A10400000000000000000011 /* TouchResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10400000000000000000021 /* TouchResolver.swift */; };
+		A10400000000000000000012 /* TouchResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10400000000000000000021 /* TouchResolver.swift */; };
+		A10400000000000000000013 /* touch-language.tsv in Resources */ = {isa = PBXBuildFile; fileRef = A10400000000000000000022 /* touch-language.tsv */; };
 		A10100000000000000000013 /* predict.tsv in Resources */ = {isa = PBXBuildFile; fileRef = A10100000000000000000022 /* predict.tsv */; };
 		A10100000000000000000014 /* wordfreq.tsv in Resources */ = {isa = PBXBuildFile; fileRef = A10100000000000000000024 /* wordfreq.tsv */; };
 		A10100000000000000000015 /* wordfreq-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = A10100000000000000000025 /* wordfreq-LICENSE.txt */; };
@@ -90,6 +93,8 @@
 		F3FCD29CAD1C52CFA7568125 /* phonetic.json */ = {isa = PBXFileReference; includeInIndex = 1; name = phonetic.json; path = ../../shared/phonetic.json; sourceTree = "<group>"; };
 		A10100000000000000000021 /* Predictor.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Predictor.swift; sourceTree = "<group>"; };
 		A10300000000000000000021 /* GlideDecoder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GlideDecoder.swift; sourceTree = "<group>"; };
+		A10400000000000000000021 /* TouchResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchResolver.swift; sourceTree = "<group>"; };
+		A10400000000000000000022 /* touch-language.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; name = "touch-language.tsv"; path = "../../shared/touch-language.tsv"; sourceTree = "<group>"; };
 		A10100000000000000000022 /* predict.tsv */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; name = predict.tsv; path = ../../shared/predict.tsv; sourceTree = "<group>"; };
 		A10100000000000000000024 /* wordfreq.tsv */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; name = wordfreq.tsv; path = ../../shared/wordfreq.tsv; sourceTree = "<group>"; };
 		A10100000000000000000025 /* wordfreq-LICENSE.txt */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text; name = wordfreq-LICENSE.txt; path = ../../shared/wordfreq-LICENSE.txt; sourceTree = "<group>"; };
@@ -160,6 +165,7 @@
 				DA92EB19A43999AE1A51BF5E /* Common */,
 				F3FCD29CAD1C52CFA7568125 /* phonetic.json */,
 				A10100000000000000000022 /* predict.tsv */,
+				A10400000000000000000022 /* touch-language.tsv */,
 				A10100000000000000000024 /* wordfreq.tsv */,
 				A10100000000000000000025 /* wordfreq-LICENSE.txt */,
 				A10100000000000000000026 /* wordfreq-NOTICE.txt */,
@@ -205,6 +211,7 @@
 				EED2D8AC3BC6A86B49BBE5E9 /* Phonetic.swift */,
 				A10100000000000000000021 /* Predictor.swift */,
 				A10300000000000000000021 /* GlideDecoder.swift */,
+				A10400000000000000000021 /* TouchResolver.swift */,
 				793EB71A969FA4F274697567 /* Service.swift */,
 				63099AC7762D409D89E775F0 /* PrivacyInfo.xcprivacy */,
 			);
@@ -314,6 +321,7 @@
 			files = (
 				82F0226D12FBC093D898DF7E /* phonetic.json in Resources */,
 				A10100000000000000000013 /* predict.tsv in Resources */,
+				A10400000000000000000013 /* touch-language.tsv in Resources */,
 				A10100000000000000000014 /* wordfreq.tsv in Resources */,
 				A10100000000000000000015 /* wordfreq-LICENSE.txt in Resources */,
 				A10100000000000000000016 /* wordfreq-NOTICE.txt in Resources */,
@@ -347,6 +355,7 @@
 				4C08DC646A25ACFDC1CF3C9D /* Phonetic.swift in Sources */,
 				A10100000000000000000011 /* Predictor.swift in Sources */,
 				A10300000000000000000011 /* GlideDecoder.swift in Sources */,
+				A10400000000000000000011 /* TouchResolver.swift in Sources */,
 				C3CD5C1736A0A1C7D6C1A19B /* Service.swift in Sources */,
 				71209258FD703FA23A7E0A70 /* App.swift in Sources */,
 			);
@@ -359,6 +368,7 @@
 				4936959065E1186A036BACE5 /* Phonetic.swift in Sources */,
 				A10100000000000000000012 /* Predictor.swift in Sources */,
 				A10300000000000000000012 /* GlideDecoder.swift in Sources */,
+				A10400000000000000000012 /* TouchResolver.swift in Sources */,
 				28D415CFFA1A51432E58C8EE /* Service.swift in Sources */,
 				CD1494D753C92CDCF56F53C7 /* KeyboardController.swift in Sources */,
 				AA99112233C92CDCF56F53C7 /* KeyboardDesign.swift in Sources */,
@@ -397,11 +407,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app.keyboard;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -430,11 +440,11 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = Keyboard/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app.keyboard;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -451,11 +461,11 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app;
 				SDKROOT = iphoneos;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
@@ -600,11 +610,11 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CLANG_ENABLE_OBJC_WEAK = NO;
 				CODE_SIGN_ENTITLEMENTS = Kotha.entitlements;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = App/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = dev.kothakeys.app;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;

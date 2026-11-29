@@ -40,6 +40,37 @@ class KothaIme : InputMethodService() {
     }
     private val predictionWorker = Executors.newSingleThreadExecutor()
     @Volatile private var prediction: OfflinePrediction? = null
+    @Volatile private var touchLanguage: TouchLanguage? = null
+    private val geometricTouch = TouchCalibration()
+    private val touchPolicy = object : KeyboardTouchPolicy {
+        private fun bank(language: TypingLanguage): String {
+            val layout = if (language == TypingLanguage.Bangla) "bn-" + state.shift else "latin"
+            return "$layout/${resources.configuration.orientation}/${views.bodyHeight}"
+        }
+
+        override fun resolve(x: Float, y: Float, keys: List<TouchKey>): String? {
+            if (!traits.wordAssistance || content != ContentMode.Typing || panel.editing) return null
+            val language = state.language
+            val tag = when (language) {
+                TypingLanguage.English -> "en"
+                TypingLanguage.Bangla -> "bn"
+                TypingLanguage.Banglish, TypingLanguage.Phonetic -> "banglish"
+            }
+            val prefix = if (language == TypingLanguage.Bangla) directWord else word
+            val startsWord = if (language == TypingLanguage.Bangla) directStartedWord else wordAssisted
+            val prior = touchLanguage?.after(tag, prefix, startsWord).orEmpty()
+            return if (settings.learning) settings.touchCalibration.choose(x, y, keys, prior, bank(language))
+                else geometricTouch.choose(x, y, keys, prior)
+        }
+
+        override fun accepted(x: Float, y: Float, key: TouchKey) {
+            if (!settings.learning || !traits.wordAssistance || content != ContentMode.Typing || panel.editing) return
+            val calibration = settings.touchCalibration
+            calibration.observe(bank(state.language), key, x, y)
+            if (calibration.dirty >= 32) settings.flushTouchCalibration()
+        }
+    }
+
     private var predictionJob: Future<*>? = null
     private var predictionRequest: PredictionRequest? = null
     private var predictionGeneration = 0
@@ -79,6 +110,7 @@ class KothaIme : InputMethodService() {
     private var wordContext = PredictionContext()
     private var wordAssisted = false
     private var directWord = ""
+    private var directStartedWord = false
     private var correctionUndo: TrackedEdit? = null
     private var autoSpace: EditorRange? = null
     private var previousSpace: EditorRange? = null
@@ -103,6 +135,11 @@ class KothaIme : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         predictionWorker.execute {
+            try {
+                assets.open("touch-language.tsv").bufferedReader().use { touchLanguage = TouchLanguage(it.lineSequence()) }
+            } catch (_: IOException) {
+                Log.w("KothaIme", "Touch language model unavailable")
+            }
             val offline = try {
                 assets.open("predict.tsv").bufferedReader().use { corpus ->
                     assets.open("wordfreq.tsv").bufferedReader().use { dictionary ->
@@ -126,6 +163,7 @@ class KothaIme : InputMethodService() {
     override fun onDestroy() {
         invalidatePrediction()
         stopVoice()
+        settings.flushTouchCalibration()
         predictionWorker.shutdownNow()
         stopRepeat()
         super.onDestroy()
@@ -190,11 +228,12 @@ class KothaIme : InputMethodService() {
         views = design
         grid = KeyboardGrid(views, ::type, ::toggleShift, ::changeLayer, ::cycleLanguage, ::showLanguages,
             ::delete, ::startRepeat, ::stopRepeat, ::enter, { open(ContentMode.Emoji) }, { touchAlternative = it },
-            ::acceptGlide, { settings.glideTyping }, { settings.gestureTrail }, ::move)
+            ::acceptGlide, { settings.glideTyping }, { settings.gestureTrail }, ::move, touchPolicy)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         stopRepeat()
+        settings.flushTouchCalibration()
         finishWord()
         returnToTyping()
         super.onFinishInputView(finishingInput)
@@ -234,7 +273,8 @@ class KothaIme : InputMethodService() {
             forgetWord()
             connection.finishComposingText()
         }
-        if (newSelStart != newSelEnd || newSelStart < oldSelStart) directWord = ""
+        if (directWord.isNotEmpty() && (newSelStart != newSelEnd || newSelStart < oldSelStart ||
+            newSelStart != oldSelStart && beforeCursor(connection)?.endsWith(directWord) != true)) directWord = ""
         if (content.isAi) panel.hostChanged()
         if (correctionUndo != null || autoSpace != null || previousSpace != null) {
             val snapshot = if (traits.wordAssistance) editor.editSnapshot(connection, proveWordEnd =
@@ -868,6 +908,7 @@ class KothaIme : InputMethodService() {
             commitBoundary(connection, value)
         } else if (language == TypingLanguage.Bangla && content == ContentMode.Typing && state.layer == KeyLayer.Alphabet &&
             traits.wordAssistance && value.all { it in '\u0980'..'\u09ff' && !it.isDigit() || it in "\u200c\u200d" }) {
+            if (directWord.isEmpty()) directStartedWord = beforeCursor(connection)?.let(::startsIndependentWord) == true
             if (connection.commitText(value, 1)) directWord = (directWord + value).takeLast(48)
         } else {
             finishWord()
@@ -927,8 +968,7 @@ class KothaIme : InputMethodService() {
         val safeBoundary = range != null && range.right.firstOrNull()?.let { !it.isLetterOrDigit() && it !in "@._/" } != false
         val context = if (completed != null) predictionRequest?.context ?: PredictionContext()
             else wordContext.copy(allowSegmentation = settings.automaticSpacing, touchHints = wordHints.toMap())
-        val followedByName = !context.sentenceStart && raw.firstOrNull()?.isUpperCase() == true && raw.any(Char::isLowerCase)
-        val corrected = if (safeBoundary && settings.correction && language == TypingLanguage.English && !followedByName) {
+        val corrected = if (safeBoundary && settings.correction && language == TypingLanguage.English) {
             prediction?.autocorrect(language, raw, context, settings.predictionProfile(language))
         } else null
         val learn = raw.takeIf { wordAssisted && safeBoundary }?.let { corrected ?: visible }
@@ -982,7 +1022,8 @@ class KothaIme : InputMethodService() {
     private fun releaseShift() {
         if (state.shift && state.layer == KeyLayer.Alphabet && content != ContentMode.Emoji && state.language != TypingLanguage.Bangla) {
             state = state.copy(shift = false)
-            renderBody()
+            val deck = body?.getChildAt(0)
+            if (deck == null || !grid.updateAlphabetCase(deck, activeState().caps)) renderBody()
         }
     }
 
@@ -1183,7 +1224,7 @@ class KothaIme : InputMethodService() {
     }
 
     private fun beforeCursor(connection: InputConnection): String? {
-        if (!traits.wordAssistance || editor.start != editor.end) return null
+        if (!traits.wordAssistance) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val around = connection.getSurroundingText(96, 0, 0)
             if (around != null) {
@@ -1191,7 +1232,7 @@ class KothaIme : InputMethodService() {
                 return around.text.substring(0, around.selectionStart)
             }
         }
-        if (editor.start < 0 || !connection.getSelectedText(0).isNullOrEmpty()) return null
+        if (editor.start < 0 || editor.start != editor.end || !connection.getSelectedText(0).isNullOrEmpty()) return null
         return connection.getTextBeforeCursor(96, 0)?.toString()
     }
 

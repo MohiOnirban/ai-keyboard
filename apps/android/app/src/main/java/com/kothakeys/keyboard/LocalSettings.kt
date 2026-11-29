@@ -29,6 +29,25 @@ internal class LocalSettings(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("kotha_preferences", Context.MODE_PRIVATE)
 
+    // The app and its IME share a process. Clearing preferences also drops unflushed samples.
+    private companion object {
+        var calibration: TouchCalibration? = null
+    }
+
+    val touchCalibration: TouchCalibration
+        get() = calibration ?: TouchCalibration().also {
+            it.restore(get("touch_offsets"))
+            calibration = it
+        }
+
+    fun flushTouchCalibration() {
+        val model = calibration ?: return
+        if (learning && model.dirty > 0) {
+            put("touch_offsets", model.encode())
+            model.saved()
+        }
+    }
+
     var typingLanguage: TypingLanguage
         get() = TypingLanguage.entries.firstOrNull { it.name == get("typing") } ?: TypingLanguage.English
         set(value) = put("typing", value.name)
@@ -59,7 +78,14 @@ internal class LocalSettings(context: Context) {
 
     var learning: Boolean
         get() = prefs.getBoolean("personalized_learning", false)
-        set(value) { prefs.edit().putBoolean("personalized_learning", value).apply() }
+        set(value) {
+            val edit = prefs.edit().putBoolean("personalized_learning", value)
+            if (!value) {
+                edit.remove("touch_offsets")
+                calibration = null
+            }
+            edit.apply()
+        }
 
     var automaticSpacing: Boolean
         get() = prefs.getBoolean("automatic_spacing", true)
@@ -124,7 +150,7 @@ internal class LocalSettings(context: Context) {
     private val profiles = mutableMapOf<TypingLanguage, PredictionProfile>()
 
     val hasLearnedTyping: Boolean
-        get() = get("learned_typing").isNotEmpty()
+        get() = get("learned_typing").isNotEmpty() || get("touch_offsets").isNotEmpty() || (calibration?.dirty ?: 0) > 0
 
     fun predictionProfile(language: TypingLanguage): PredictionProfile {
         val dictionary = personalDictionary
@@ -162,7 +188,8 @@ internal class LocalSettings(context: Context) {
     }
 
     fun clearLearnedTyping() {
-        prefs.edit().remove("learned_typing").apply()
+        calibration = null
+        prefs.edit().remove("learned_typing").remove("touch_offsets").apply()
         loadLearning()
     }
 
@@ -233,6 +260,7 @@ internal class LocalSettings(context: Context) {
         appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
     fun clear() {
+        calibration = null
         prefs.edit().clear().apply()
         loadLearning()
     }

@@ -147,6 +147,16 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   private var glideGesture: LetterGlideRecognizer!
   private let glideTrail = CAShapeLayer()
   private var pendingTapHint: Character?
+  private var touchLanguage: TouchLanguage?
+  private var touchKeys: [(key: DeckKey, label: String)] = []
+  private var touchCells: [TouchCell] = []
+  private var touchProfiles: [String: TouchCalibration] = [:]
+  private var touchRevision: String?
+  private var touchLearningEnabled = false
+  private var touchProfilesLoaded = false
+  private var touchObservations = 0
+  private var touchNextSaveAt: TimeInterval = 0
+  private var touchStartsWord = false
   private var glideAnchor: Anchor?
   private var glideEdit: (anchor: Anchor, words: [String], leading: String, trailing: String)?
   private static var glideModels: [TypingLanguage: GlideDecoder] = [:] // predictions queue only
@@ -294,6 +304,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     manualSpace = nil
     touchHints = [:]
     pendingTapHint = nil
+    touchStartsWord = false
     glideEdit = nil
     glideAnchor = nil
     glideTrail.path = nil
@@ -339,8 +350,11 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     style = Settings.favorites.first ?? "Respectful"
     Self.predictions.async { [weak self] in
       let predictor = Self.bundledPredictor
+      let path = Bundle.main.url(forResource: "touch-language", withExtension: "tsv")
+      let touch = path.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.map(TouchLanguage.init)
       DispatchQueue.main.async {
         self?.predictor = predictor
+        self?.touchLanguage = touch
         self?.updateCandidates()
       }
     }
@@ -348,6 +362,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   }
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    saveTouchCalibration()
     isInputVisible = false
     cursorDrag = nil
     delayedTraits?.cancel()
@@ -357,10 +372,12 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     finishWord()
     resetTyping()
     latinKeys.removeAll()
+    touchKeys.removeAll()
     for row in rows.arrangedSubviews { row.removeFromSuperview() }
   }
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    syncTouchCalibration()
     isInputVisible = true
     hasDictationKey = !Settings.voiceTyping
     document = documentID(proxy)
@@ -406,6 +423,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     traits = proxy.keyboardType
     wasSensitive = sensitive
     if changed || activeDocument == nil {
+      saveTouchCalibration()
       cursorDrag = nil
       if changed { checkLateTraits() }
       close()
@@ -552,7 +570,10 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       correction = nil
       checkComposition()
       if raw.count >= 96 { finishWord() }
-      if raw.isEmpty { composition = Anchor(proxy) }
+      if raw.isEmpty {
+        composition = Anchor(proxy)
+        touchStartsWord = beganAtWordBoundary(composition)
+      }
       if composition != nil { raw += s } else { proxy.insertText(s) }
     } else if (s == " " || punctuation), applyAutomaticCorrection(boundary: s) {
       prefix = ""
@@ -563,6 +584,8 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       let before = allowsPrediction ? Anchor(proxy) : nil
       let previousPrefix = before != nil && before == typingAnchor ? prefix : ""
       let previousCapital = prefixWasAutomaticallyCapitalized
+      let startsNewTouchWord = previousPrefix.isEmpty && layout != 2 && Predictor.isWordKey(s)
+        && beganAtWordBoundary(before)
       let composed = takeWord()
       if s == " " || s == "\n", let before {
         if !composed.isEmpty && before.selected?.isEmpty != false { learn(composed, as: .typed) }
@@ -574,7 +597,10 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       if allowsPrediction, layout != 2, Predictor.isWordKey(s),
         previousPrefix.unicodeScalars.count + s.unicodeScalars.count <= 40
       {
-        if previousPrefix.isEmpty { touchHints.removeAll(keepingCapacity: true) }
+        if previousPrefix.isEmpty {
+          touchHints.removeAll(keepingCapacity: true)
+          touchStartsWord = startsNewTouchWord
+        }
         if let hint { touchHints[previousPrefix.count] = hint }
         prefix = previousPrefix + s
         typingAnchor = Anchor(proxy)
@@ -887,6 +913,7 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    touchCells.removeAll(keepingCapacity: true)
     if isInputVisible && traits != proxy.keyboardType { refreshInput() }
     let width = view.safeAreaLayoutGuide.layoutFrame.width.rounded()
     if width > 0 && lastWidth != width {
@@ -898,16 +925,19 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
     _ title: String, _ kind: DeckKey.Kind = .function, action: @escaping () -> Void
   ) -> DeckKey {
     let key = DeckKey(title, kind: kind)
+    installAction(on: key) { _ in action() }
+    return key
+  }
+  private func installAction(on key: DeckKey, _ action: @escaping (DeckKey) -> Void) {
     key.addAction(
       UIAction { [weak self, weak key] _ in
-        guard self != nil else { return }
-        if key?.isTypingKey == true { UIDevice.current.playInputClick() }
+        guard self != nil, let key else { return }
+        if key.isTypingKey { UIDevice.current.playInputClick() }
         if Settings.prefs.bool(forKey: "haptics") {
           UISelectionFeedbackGenerator().selectionChanged()
         }
-        action()
+        action(key)
       }, for: .touchUpInside)
-    return key
   }
   private func glyph(
     _ image: String, _ name: String, _ kind: DeckKey.Kind = .function,
@@ -1158,6 +1188,8 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
       ["Light": UIUserInterfaceStyle.light, "Dark": .dark][Settings.get("theme")] ?? .unspecified
     view.backgroundColor = Deck.background
     latinKeys.removeAll(keepingCapacity: true)
+    touchKeys.removeAll(keepingCapacity: true)
+    touchCells.removeAll(keepingCapacity: true)
     shiftControl = nil
     returnControl = nil
     rows.arrangedSubviews.forEach {
@@ -1205,31 +1237,106 @@ final class KeyboardController: UIInputViewController, UIGestureRecognizerDelega
   private func character(_ text: String, alternate: String? = nil, uppercase: Bool? = nil) -> DeckKey {
     let followsShift = uppercase != nil
     let displayed = uppercase == true ? text.uppercased() : text
-    let key = button(displayed, .letter) { [weak self] in
+    let key = DeckKey(displayed, kind: .letter)
+    installAction(on: key) { [weak self] key in
       guard let self else { return }
-      self.insert(followsShift && self.uppercasesLatinKeys ? text.uppercased() : text)
+      let selected = self.resolveTouch(on: key, original: text)
+      self.insert(followsShift && self.uppercasesLatinKeys ? selected.uppercased() : selected)
     }
     if !sensitive { key.installPreview(in: view, text: displayed) }
     configureAlternates(of: key, displayed, additional: alternate, installGesture: true)
     if followsShift {
       latinKeys.append((key, text, alternate))
-      key.observeTap = { [weak self, weak key] point in
-        guard let self, let key, layout == 0, allowsPrediction, text.count == 1 else { return }
-        let local = key.convert(point, to: rows)
-        let center = key.convert(CGPoint(x: key.bounds.midX, y: key.bounds.midY), to: rows)
-        pendingTapHint = nil
-        guard hypot(local.x - center.x, local.y - center.y) > key.bounds.width * 0.27 else { return }
-        let nearest = latinKeys.filter { $0.key !== key }.min { a, b in
-          func distance(_ other: DeckKey) -> CGFloat {
-            let mid = other.convert(CGPoint(x: other.bounds.midX, y: other.bounds.midY), to: self.rows)
-            return hypot((mid.x - local.x) / key.bounds.width, (mid.y - local.y) / key.bounds.height)
-          }
-          return distance(a.key) < distance(b.key)
-        }
-        pendingTapHint = nearest?.letter.first
-      }
+    }
+    if tool == nil && allowsPrediction && text.unicodeScalars.allSatisfy(Predictor.letters.contains) {
+      key.observesPhysicalTap = true
+      touchKeys.append((key, text))
     }
     return key
+  }
+
+  private func resolveTouch(on key: DeckKey, original: String) -> String {
+    guard tool == nil, allowsPrediction, !UIAccessibility.isVoiceOverRunning,
+      !UIAccessibility.isSwitchControlRunning, let tap = key.physicalTap, key.window != nil,
+      touchKeys.contains(where: { $0.key === key }) else { return original }
+    let point = key.convert(tap, to: rows)
+    let x = Double(point.x), y = Double(point.y)
+    if touchCells.isEmpty {
+      touchCells = touchKeys.map { candidate in
+        let frame = candidate.key.convert(candidate.key.bounds, to: rows)
+        return TouchCell(label: candidate.label, x: Double(frame.midX), y: Double(frame.midY),
+          width: Double(frame.width), height: Double(frame.height))
+      }
+    }
+    let language = layout == 2 ? TypingLanguage.banglish : typingLanguage
+    let withinWord = layout == 2 ? raw : prefix
+    let strengths = touchLanguage?.strengths(language: language.rawValue, prefix: withinWord,
+      startsWord: !withinWord.isEmpty && touchStartsWord) ?? [:]
+    syncTouchCalibration()
+    let bank = touchLearningEnabled ? touchBank() : nil
+    guard let selected = TouchResolver.choose(touchCells, x: x, y: y, strengths: strengths,
+      calibration: bank.flatMap { touchProfiles[$0] }) else { return original }
+    if selected.label == original {
+      if let bank, touchProfiles[bank, default: TouchCalibration()].observe(selected, x: x, y: y) {
+        touchObservations += 1
+        if touchObservations >= 32 { saveTouchCalibration() }
+      }
+      if layout == 0, hypot(tap.x - key.bounds.midX, tap.y - key.bounds.midY) > key.bounds.width * 0.27 {
+        let nearest = touchCells.filter { $0.label != original && $0.width > 0 && $0.height > 0 }.min { a, b in
+          let left = a.offset(x: x, y: y), right = b.offset(x: x, y: y)
+          return hypot(left.x, left.y) < hypot(right.x, right.y)
+        }
+        pendingTapHint = nearest?.label.first
+      }
+    } else if layout == 0 {
+      pendingTapHint = original.first
+    }
+    return selected.label
+  }
+
+  private func beganAtWordBoundary(_ anchor: Anchor?) -> Bool {
+    guard let anchor, anchor.selected?.isEmpty != false else { return false }
+    func separates(_ character: Character) -> Bool {
+      !Predictor.isWordKey(String(character)) && !character.isNumber && !"@/._#%+-".contains(character)
+    }
+    guard anchor.after?.first.map(separates) != false else { return false }
+    if let before = anchor.before { return before.last.map(separates) ?? true }
+    return !proxy.hasText
+  }
+
+  private func touchBank() -> String? {
+    guard let revision = touchRevision else { return nil }
+    if !touchProfilesLoaded {
+      touchProfiles = Settings.readTouchCalibration(revision)
+      touchProfilesLoaded = true
+    }
+    let orientation = view.window?.windowScene?.interfaceOrientation.isLandscape
+      ?? (traitCollection.verticalSizeClass == .compact)
+    return "\(layout)-\(layout == 1 ? shift : 0)-\(orientation ? "landscape" : "portrait")-\(Settings.get("height", "Standard"))"
+  }
+
+  private func syncTouchCalibration() {
+    let revision = Settings.touchCalibrationRevision
+    let enabled = Settings.learning
+    guard touchRevision != revision || touchLearningEnabled != enabled else { return }
+    Settings.purgeStaleTouchCalibration()
+    touchProfiles.removeAll()
+    touchRevision = revision
+    touchLearningEnabled = enabled
+    touchProfilesLoaded = false
+    touchObservations = 0
+    touchNextSaveAt = 0
+  }
+
+  private func saveTouchCalibration() {
+    syncTouchCalibration()
+    let now = ProcessInfo.processInfo.systemUptime
+    guard touchLearningEnabled, touchObservations > 0, let revision = touchRevision, now >= touchNextSaveAt else { return }
+    if Settings.saveTouchCalibration(touchProfiles, revision: revision) {
+      touchObservations = 0
+    } else {
+      touchNextSaveAt = now + 30
+    }
   }
 
   private func configureAlternates(

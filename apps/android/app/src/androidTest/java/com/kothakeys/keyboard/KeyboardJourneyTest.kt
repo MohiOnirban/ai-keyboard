@@ -194,6 +194,17 @@ open class KeyboardJourneyTest {
         editedText("hi. ")
     }
 
+    @Test fun rapidTapsCorrectMidSentenceContractionAtSpace() {
+        setupKeyboard()
+        focusPracticeField()
+        val taps = listOf("h", "e", "y", "Space", "i", "m", "Space")
+        val frames = taps.distinct().associateWith(::settledKeyBounds)
+        for (label in taps) touch(label, frames.getValue(label), settle = false)
+        editedText("hey I'm ")
+        clickKeyboardControl("Backspace")
+        editedText("hey im")
+    }
+
     @Test fun glideWritesAWordAndCanBeUndone() {
         setupKeyboard()
         focusPracticeField()
@@ -220,6 +231,10 @@ open class KeyboardJourneyTest {
         drag("world")
         editedText("world ")
         capture("advanced-glide-result")
+        clickKeyboardControl("Undo")
+        editedText("")
+        drag("keyboard")
+        editedText("keyboard ")
         clickKeyboardControl("Undo")
         editedText("")
         clickKeyboardControl("q")
@@ -1074,7 +1089,7 @@ open class KeyboardJourneyTest {
 
     protected fun touchKey(label: String) = touch(label, settledKeyBounds(label))
 
-    private fun touch(label: String, rect: Rect) {
+    private fun touch(label: String, rect: Rect, settle: Boolean = true) {
         assertTrue("empty control bounds for $label", !rect.isEmpty)
         val now = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
@@ -1084,7 +1099,7 @@ open class KeyboardJourneyTest {
                 finally { event.recycle() }
             }
         }
-        SystemClock.sleep(150)
+        if (settle) SystemClock.sleep(150)
     }
 
     protected fun clickKeyboardControl(label: String) {

@@ -41,12 +41,18 @@ internal class KeyboardGrid(
     private val glideEnabled: () -> Boolean,
     private val trailEnabled: () -> Boolean,
     private val moveCursor: (Boolean) -> Unit,
+    private val touchPolicy: KeyboardTouchPolicy? = null,
 ) {
     fun layout(state: TypingState, traits: EditorTraits, enterLabel: String, panelEditing: Boolean): LinearLayout {
-        val useCoordinates = state.layer == KeyLayer.Alphabet && traits.wordAssistance && !panelEditing &&
-            state.language != TypingLanguage.Bangla
-        val grid = if (useCoordinates) LetterGestureView(views.context, glideEnabled(), trailEnabled(), views.colors.accent,
-            touchHint, glide) else views.vertical()
+        val alphabet = !traits.numeric && state.layer == KeyLayer.Alphabet
+        val assisted = traits.wordAssistance && !panelEditing
+        val latinAssistance = assisted && state.language != TypingLanguage.Bangla
+        val grid = if (alphabet) {
+            LetterGestureView(views.context, latinAssistance && glideEnabled(), trailEnabled(), views.colors.accent,
+                touchHint.takeIf { latinAssistance }, glide, touchPolicy.takeIf { assisted }).apply {
+                uppercase = state.shift || state.caps
+            }
+        } else views.vertical()
         when {
             traits.numeric -> restrictedNumbers(grid, traits, enterLabel)
             state.layer == KeyLayer.Numbers -> numbers(grid, enterLabel)
@@ -55,6 +61,18 @@ internal class KeyboardGrid(
             else -> alphabet(grid, state, traits, enterLabel, panelEditing)
         }
         return grid
+    }
+
+    fun updateAlphabetCase(layout: View, uppercase: Boolean): Boolean {
+        val alphabet = layout as? LetterGestureView ?: return false
+        val shiftKey = alphabet.shiftKey ?: return false
+        alphabet.uppercase = uppercase
+        for (spec in KeyboardLayouts.english.flatten()) {
+            val key = alphabet.findViewWithTag<View>(spec.text.single()) ?: continue
+            views.updateTypingKeyTitle(key, spec.text.applyCase(uppercase))
+        }
+        views.updateTypingIcon(shiftKey, ToolbarIcon.Shift, accented = uppercase)
+        return true
     }
 
     fun emojis(enterLabel: String): LinearLayout = views.vertical().apply {
@@ -73,11 +91,9 @@ internal class KeyboardGrid(
     private fun alphabet(
         grid: LinearLayout, state: TypingState, traits: EditorTraits, enterLabel: String, panelEditing: Boolean,
     ) {
+        val gestureGrid = grid as LetterGestureView
         fun letters(index: Int, line: LinearLayout) {
-            KeyboardLayouts.english[index].forEach { spec ->
-                val key = if (state.shift || state.caps) spec.copy(text = spec.text.uppercase(Locale.ROOT)) else spec
-                glyph(line, key, fontSize = 26f)
-            }
+            KeyboardLayouts.english[index].forEach { spec -> glyph(line, spec, fontSize = 26f, gestureGrid) }
         }
         addRow(grid) { letters(0, this) }
         addRow(grid) {
@@ -87,10 +103,12 @@ internal class KeyboardGrid(
         }
         addRow(grid) {
             val shiftIcon = if (state.caps) ToolbarIcon.CapsLock else ToolbarIcon.Shift
-            views.gridItem(this, views.typingIcon(shiftIcon, "Shift. Double tap for caps lock.",
-                accented = state.shift || state.caps, action = shift), 1.5f)
+            val shiftKey = views.typingIcon(shiftIcon, "Shift. Double tap for caps lock.",
+                accented = state.shift || state.caps, action = shift)
+            gestureGrid.shiftKey = shiftKey
+            views.gridItem(this, shiftKey, 1.5f)
             letters(2, this)
-            backspace(this, 1.5f)
+            backspace(this, 1.5f, orderedIn = gestureGrid)
         }
         addRow(grid) {
             function(this, "?123", "Toggle numbers and symbols", 1.5f, fontSize = 16f, face = TypingKeyFace.Pill) {
@@ -103,23 +121,26 @@ internal class KeyboardGrid(
                     function = false, action = openEmoji))
             }
             space(this, state.language, if (traits.sensitive) 5f else 4f,
-                chooseLanguage = !traits.sensitive && !traits.address && !panelEditing)
+                chooseLanguage = !traits.sensitive && !traits.address && !panelEditing, orderedIn = gestureGrid)
             function(this, ".", "Period", 1f, fontSize = 18f) { type(".") }
             enter(this, enterLabel, 1.5f)
         }
     }
 
     private fun bangla(grid: LinearLayout, state: TypingState, enterLabel: String) {
+        val gestureGrid = grid as LetterGestureView
         val rows = if (state.shift) KeyboardLayouts.banglaExtra else KeyboardLayouts.bangla
-        rows.forEach { specs -> addRow(grid) { specs.forEach { glyph(this, it, fontSize = 18f) } } }
+        rows.forEach { specs ->
+            addRow(grid) { specs.forEach { glyph(this, it, fontSize = 18f, gestureGrid) } }
+        }
         addRow(grid) {
             function(this, "⇧", "More Bangla letters", 1.1f, accented = state.shift, fontSize = 20f, action = shift)
             function(this, "?123", "Toggle numbers and symbols", 1.35f, face = TypingKeyFace.Pill) { layer(KeyLayer.Symbols) }
             function(this, ",", "Comma", 0.75f) { type(",") }
             language(this, 1f)
-            space(this, state.language, 2.5f)
+            space(this, state.language, 2.5f, orderedIn = gestureGrid)
             function(this, "।", "Bengali full stop", 0.75f) { type("।") }
-            backspace(this, 1.2f)
+            backspace(this, 1.2f, orderedIn = gestureGrid)
             enter(this, enterLabel, 1.35f)
         }
     }
@@ -233,10 +254,16 @@ internal class KeyboardGrid(
         }, weight, fontSize = 18f, face = face) { type(value) }
     }
 
-    private fun glyph(row: LinearLayout, spec: KeySpec, fontSize: Float = 23f) {
-        views.gridItem(row, views.key(spec.label, alternate = spec.alternate, fontSize = fontSize, face = TypingKeyFace.Regular) { type(spec.text) }.apply {
-            spec.text.singleOrNull()?.lowercaseChar()?.takeIf { it in 'a'..'z' }?.let { tag = it }
+    private fun String.applyCase(uppercase: Boolean) = if (uppercase) uppercase(Locale.ROOT) else this
+
+    private fun glyph(row: LinearLayout, spec: KeySpec, fontSize: Float = 23f, grid: LetterGestureView? = null) {
+        val title = spec.label.applyCase(grid?.uppercase == true)
+        views.gridItem(row, views.key(title, alternate = spec.alternate, fontSize = fontSize, face = TypingKeyFace.Regular) {
+            type(spec.text.applyCase(grid?.uppercase == true))
+        }.apply {
+            spec.text.singleOrNull()?.let { tag = it }
             spec.alternate?.let { alternate -> setOnLongClickListener { type(alternate); true } }
+            grid?.registerLetter(this, spec.text)
         })
     }
 
@@ -251,10 +278,13 @@ internal class KeyboardGrid(
         views.gridItem(row, key, weight)
     }
 
-    private fun space(row: LinearLayout, language: TypingLanguage, weight: Float, chooseLanguage: Boolean = false) {
-        views.gridItem(row, views.key(language.label, "Space", fontSize = 13f, face = TypingKeyFace.Regular) {
-            type(" ")
-        }.apply {
+    private fun space(
+        row: LinearLayout, language: TypingLanguage, weight: Float, chooseLanguage: Boolean = false,
+        orderedIn: LetterGestureView? = null,
+    ) {
+        val click = { type(" ") }
+        views.gridItem(row, views.key(language.label, "Space", fontSize = 13f, face = TypingKeyFace.Regular, action = click).apply {
+            orderedIn?.registerControl(this, click)
             if (Build.VERSION.SDK_INT >= 30) stateDescription = language.label
             if (chooseLanguage) {
                 setOnLongClickListener { this@KeyboardGrid.chooseLanguage(); true }
@@ -285,8 +315,11 @@ internal class KeyboardGrid(
     }
 
     @SuppressLint("ClickableViewAccessibility") // This listener observes release; the key still handles clicks.
-    private fun backspace(row: LinearLayout, weight: Float, face: TypingKeyFace = TypingKeyFace.Regular) {
+    private fun backspace(
+        row: LinearLayout, weight: Float, face: TypingKeyFace = TypingKeyFace.Regular, orderedIn: LetterGestureView? = null,
+    ) {
         val key = views.typingIcon(ToolbarIcon.Delete, face = face, action = delete)
+        orderedIn?.registerControl(key, delete)
         key.setOnLongClickListener { startRepeat(); true }
         key.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) stopRepeat()

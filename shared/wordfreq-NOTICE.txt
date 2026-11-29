@@ -15,3 +15,8 @@ duplicates, kept 20,000 English and 6,000 Bengali entries, and converted to
 tab-separated language, word and frequency. Subtitle frequencies are a
 ranking signal and do not establish regional or editorial correctness.
 See scripts/prediction-frequencies.py for reproduction.
+
+The derived next-character table touch-language.tsv is also distributed under
+CC BY-SA 4.0. KothaKey combines these source frequencies with its bundled
+Bangla, Banglish and English dialogue and aggregates the result into
+bounded character-context weights. See scripts/touch-language.py.

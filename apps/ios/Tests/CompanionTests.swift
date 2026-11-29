@@ -958,6 +958,26 @@ final class CompanionTests: XCTestCase {
     if messages.buttons["Cancel"].exists { messages.buttons["Cancel"].tap() }
   }
 
+  func testAdaptiveTapUsesStartOfWordWithoutChangingCenteredKeys() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launch()
+    configureKeyboard(in: app, fullAccess: false)
+    let input = showExtension(in: app)
+    chooseLayout("English", in: app)
+    app.buttons["Tools"].tap()
+    app.buttons["dashboard-settings"].tap()
+    let capitalization = app.buttons["Auto-capitalization"]
+    if capitalization.value as? String != "Off" { capitalization.tap() }
+    app.buttons["Return to keyboard"].tap()
+
+    typeOnKotha("tg", in: app)
+    XCTAssertEqual(input.value as? String, "tg")
+    app.buttons["Backspace"].tap()
+    app.buttons["g"].coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+    XCTAssertEqual(input.value as? String, "th")
+  }
+
   func testAdvancedTouchSegmentationAndVoiceHandoff() {
     continueAfterFailure = false
     let app = XCUIApplication()

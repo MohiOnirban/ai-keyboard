@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -67,9 +68,12 @@ class KothaIme : InputMethodService() {
     private var languageReturnMode = ContentMode.Typing
     private var dashboardChild = false
     private var voiceAvailable = false
-    private var speechLanguage = "en"
+    private var speechLanguage = DictationLanguage.English
+    private val preferredSpeechLanguages = mutableMapOf<TypingLanguage, DictationLanguage>()
+    private val preferredSpeechProviders = mutableMapOf<DictationLanguage, DictationProvider>()
     private var voiceTargetRange: EditorRange? = null
-    private val dictation: AndroidDictation by lazy { AndroidDictation(this, { if (content == ContentMode.Voice) renderBody() }, ::insertTranscript) }
+    private var voicePreview: TextView? = null
+    private val dictation by lazy { AndroidDictation(this, ::refreshDictation, ::insertTranscript, ::refreshVoicePreview) }
     private var lastShift = 0L
     private var word = ""
     private var wordContext = PredictionContext()
@@ -205,7 +209,7 @@ class KothaIme : InputMethodService() {
     }
 
     override fun onWindowHidden() {
-        stopVoice()
+        if (content == ContentMode.Voice) returnToTyping()
         super.onWindowHidden()
     }
 
@@ -217,7 +221,13 @@ class KothaIme : InputMethodService() {
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
         editor.update(newSelStart, newSelEnd)
-        val connection = currentInputConnection ?: return
+        val connection = currentInputConnection
+        if (content == ContentMode.Voice && dictation.active &&
+            voiceTargetRange?.matches(connection?.let { editor.editSnapshot(it) }) != true
+        ) {
+            dictation.interrupt("The editor or cursor changed. Dictate again at the new cursor.")
+        }
+        connection ?: return
         val cursorLeftComposition = word.isNotEmpty() && candidatesEnd < 0 &&
             (newSelStart != oldSelStart || newSelEnd != oldSelEnd) && beforeCursor(connection)?.endsWith(displayedWord()) != true
         if (word.isNotEmpty() && (newSelStart != newSelEnd || candidatesEnd >= 0 && newSelStart != candidatesEnd || cursorLeftComposition)) {
@@ -226,10 +236,6 @@ class KothaIme : InputMethodService() {
         }
         if (newSelStart != newSelEnd || newSelStart < oldSelStart) directWord = ""
         if (content.isAi) panel.hostChanged()
-        if (content == ContentMode.Voice && dictation.active && voiceTargetRange?.matches(editor.editSnapshot(connection)) != true) {
-            stopVoice()
-            renderBody()
-        }
         if (correctionUndo != null || autoSpace != null || previousSpace != null) {
             val snapshot = if (traits.wordAssistance) editor.editSnapshot(connection, proveWordEnd =
                 correctionUndo?.after?.needsEndProof == true || autoSpace?.needsEndProof == true) else null
@@ -405,7 +411,10 @@ class KothaIme : InputMethodService() {
             finishWord()
         }
         if (content == ContentMode.Voice && target != ContentMode.Voice) stopVoice()
-        if (target == ContentMode.Voice) speechLanguage = if (state.language == TypingLanguage.English) "en" else "bn"
+        if (target == ContentMode.Voice) {
+            speechLanguage = preferredSpeechLanguages[state.language]
+                ?: if (state.language == TypingLanguage.English) DictationLanguage.English else DictationLanguage.Bangla
+        }
         val fromTools = content == ContentMode.More
         if (content.isAi && !target.isAi) panel.reset()
         content = target
@@ -416,6 +425,9 @@ class KothaIme : InputMethodService() {
             panel.show(target, draft)
         }
         render()
+        if (target == ContentMode.Voice && traits.wordAssistance && dictation.permitted) {
+            preferredSpeechProvider()?.let(::startVoice)
+        }
     }
 
     private fun returnFromPanel() {
@@ -631,7 +643,11 @@ class KothaIme : InputMethodService() {
     @Suppress("DEPRECATION") // Some Android voice providers publish only the legacy locale field.
     private fun voiceTarget(): Pair<String, InputMethodSubtype>? {
         if (Build.VERSION.SDK_INT < 28) return null
-        val preferred = if (state.language == TypingLanguage.English) "en" else "bn"
+        val preferred = when (speechLanguage) {
+            DictationLanguage.English -> "en"
+            DictationLanguage.Bangla -> "bn"
+            DictationLanguage.Mixed -> if (state.language == TypingLanguage.English) "en" else "bn"
+        }
         val voices = inputMethods.enabledInputMethodList.flatMap { method ->
             inputMethods.getEnabledInputMethodSubtypeList(method, true)
                 .filter { it.mode.equals("voice", ignoreCase = true) }
@@ -643,59 +659,109 @@ class KothaIme : InputMethodService() {
         } ?: voices.firstOrNull()
     }
 
+    private fun preferredSpeechProvider(): DictationProvider? = when (preferredSpeechProviders[speechLanguage]) {
+        DictationProvider.AndroidService -> DictationProvider.AndroidService.takeIf { dictation.androidServiceAvailable }
+        DictationProvider.OnDevice, null -> DictationProvider.OnDevice.takeIf { dictation.onDeviceAvailable }
+    }
+
     private fun renderVoice(host: LinearLayout) = utility(host) { box ->
+        voicePreview = null
         if (dictation.active) {
             box.addView(views.label(dictation.status, 16f, strong = true))
-            if (dictation.partial.isNotEmpty()) box.addView(views.label(dictation.partial))
-            if (dictation.mayStop) box.addView(views.action("Stop listening") { dictation.stop() })
-            box.addView(views.action("Cancel dictation") { stopVoice(); renderBody() })
+            val preview = views.label("").apply {
+                maxLines = 3
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            voicePreview = preview
+            refreshVoicePreview(dictation.partial)
+            box.addView(preview)
+            if (dictation.mayStop) box.addView(views.action("Stop listening", accent = true) { dictation.stop() })
+            box.addView(views.action("Cancel dictation", run = ::returnToTyping))
+            box.addView(views.action("Voice options") { stopVoice(); renderBody() })
             return@utility
         }
         if (dictation.status.isNotEmpty()) box.addView(views.label(dictation.status))
-        if (dictation.available && traits.wordAssistance) {
-            val languages = linkedMapOf("English" to "en", "বাংলা" to "bn")
-            if (Build.VERSION.SDK_INT >= 34) languages["Mixed"] = "mixed"
-            box.addView(views.chips(languages.keys.toList(), languages.entries.firstOrNull { it.value == speechLanguage }?.key) {
-                speechLanguage = languages.getValue(it); renderBody()
+        val onDevice = traits.wordAssistance && dictation.onDeviceAvailable
+        val systemService = traits.wordAssistance && dictation.androidServiceAvailable
+        if (onDevice || systemService) {
+            val languages = DictationLanguage.entries.filter { it != DictationLanguage.Mixed || Build.VERSION.SDK_INT >= 34 }
+            box.addView(views.chips(languages.map { it.label }, speechLanguage.label) { label ->
+                speechLanguage = languages.first { it.label == label }
+                preferredSpeechLanguages[state.language] = speechLanguage
+                stopVoice()
+                renderBody()
             })
-            box.addView(views.label(if (dictation.onDevice) "Uses Android’s on-device speech recognizer when the language is installed."
-                else "Your Android speech provider may process audio online."))
-            if (!dictation.permitted) box.addView(views.action("Allow microphone") {
-                startActivity(Intent(this, VoicePermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }) else box.addView(views.action("Dictate", accent = true) {
-                finishWord()
-                val connection = currentInputConnection ?: return@action
-                val sample = editor.editSnapshot(connection) ?: return@action
-                voiceTargetRange = sample.range(sample.start, sample.end) ?: return@action
-                dictation.start(speechLanguage)
-            })
+            if (!dictation.permitted) {
+                box.addView(views.action("Allow microphone", accent = true) {
+                    startActivity(Intent(this, VoicePermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                })
+                box.addView(views.action("KothaKey app permissions") {
+                    val app = Uri.fromParts("package", packageName, null)
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                })
+            } else {
+                if (onDevice) box.addView(views.action("Dictate on device", accent = true) {
+                    startVoice(DictationProvider.OnDevice)
+                })
+                if (systemService) {
+                    box.addView(views.label("The Android speech service may process audio online."))
+                    box.addView(views.action("Dictate with Android speech", accent = !onDevice) {
+                        startVoice(DictationProvider.AndroidService)
+                    })
+                }
+            }
         }
         val voice = voiceTarget()
-        box.addView(views.label(if (voice != null)
-            "Choose English or বাংলা in your Android voice provider where available."
-            else "Enable a voice input method in Android keyboard settings to dictate."))
         if (voice != null && Build.VERSION.SDK_INT >= 28) {
-            box.addView(views.action("Start voice input", accent = true) {
+            box.addView(views.action("Start voice input") {
                 val started = runCatching { switchInputMethod(voice.first, voice.second) }.isSuccess
                 if (!started) inputMethods.showInputMethodPicker()
             })
         } else {
+            if (!onDevice && !systemService) box.addView(views.label("Enable a voice keyboard in Android settings to dictate."))
             box.addView(views.action("Open Android keyboard settings") {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             })
         }
     }
 
+    private fun startVoice(provider: DictationProvider) {
+        if (content != ContentMode.Voice || !traits.wordAssistance || !settings.voiceTyping) return
+        finishWord()
+        val sample = currentInputConnection?.let { editor.editSnapshot(it) }
+        val range = sample?.range(sample.start, sample.end)
+            ?: return dictation.interrupt("This editor could not confirm the current cursor or selection.")
+        voiceTargetRange = range
+        preferredSpeechProviders[speechLanguage] = provider
+        dictation.start(speechLanguage, provider)
+    }
+
+    private fun refreshDictation() {
+        if (!dictation.active) voiceTargetRange = null
+        if (content == ContentMode.Voice) renderBody()
+    }
+
+    private fun refreshVoicePreview(text: String) {
+        voicePreview?.apply {
+            this.text = text
+            visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        }
+    }
+
     private fun stopVoice() {
         dictation.cancel()
         voiceTargetRange = null
+        voicePreview = null
     }
 
     private fun insertTranscript(text: String): Boolean {
         val range = voiceTargetRange ?: return false
         voiceTargetRange = null
+        if (!traits.wordAssistance || content != ContentMode.Voice) return false
         val connection = currentInputConnection ?: return false
-        return traits.wordAssistance && content == ContentMode.Voice && applyEdit(connection, range, text)
+        if (!applyEdit(connection, range, transcriptAtCursor(text, range.left, range.right))) return false
+        returnToTyping()
+        return true
     }
 
     private fun utility(host: LinearLayout, populate: (LinearLayout) -> Unit) {

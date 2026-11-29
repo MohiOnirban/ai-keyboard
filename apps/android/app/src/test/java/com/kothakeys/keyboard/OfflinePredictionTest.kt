@@ -36,6 +36,19 @@ class OfflinePredictionTest {
         "bn\tআমি তোমাকে ভালোবাসি",
     ))
 
+    @Test fun unattestedThreePartSplitsDoNotReplaceNames() {
+        val ranker = OfflinePrediction(sequenceOf("en\thow are you"), sequenceOf(
+            "en\ti\t27086011", "en\tmr\t156641", "en\tan\t1449181",
+        ))
+        val outsideSentenceStart = PredictionContext(previous = "please")
+        for (name in listOf("Imran", "imran", "Nusrat", "Nayem")) {
+            assertNull("Should preserve $name", ranker.autocorrect(english, name, outsideSentenceStart))
+            assertEquals(name, ranker.suggestions(english, name, outsideSentenceStart).first())
+        }
+        assertNull(ranker.autocorrect(english, "Imran", PredictionContext(sentenceStart = true)))
+        assertEquals("how are you", ranker.autocorrect(english, "howareyou", PredictionContext()))
+    }
+
     @Test fun contextualCorrectionPrefersContractionOverUnrelatedCompletion() {
         val context = OfflinePrediction.contextBefore("hey how ya doing? ")
         assertEquals(listOf("I'm", "im"), model.suggestions(english, "im", context).take(2))

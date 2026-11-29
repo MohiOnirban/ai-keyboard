@@ -55,6 +55,16 @@ import Foundation
       ("valid ambiguous word", correction("cant", after: "the ancient") == nil),
       ("Banglish protection", correction("koros", language: .banglish) == nil),
       ("mixed typing protection", correction("koros") == nil),
+      ("uppercase name preserved", correction("Imran", after: "please") == nil &&
+        words("Imran", after: "please").contains("Imran")),
+      ("lowercase name preserved", correction("imran", after: "please") == nil &&
+        words("imran", after: "please").contains("imran")),
+      ("other names preserved", ["Nusrat", "Nayem"].allSatisfy {
+        correction($0, after: "please") == nil && words($0, after: "please").contains($0)
+      }),
+      ("sentence-start name preserved", predictor.correction(for: "Imran", after: "", language: .english,
+        personal: [], allowInitialCapital: true) == nil),
+      ("attested joined words", correction("howareyou") == "how are you"),
       ("address protection", correction("hi@example.com") == nil),
     ]
     for (name, success) in checks { precondition(success, name) }

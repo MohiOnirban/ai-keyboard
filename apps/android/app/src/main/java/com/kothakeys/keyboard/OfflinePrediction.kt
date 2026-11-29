@@ -432,9 +432,10 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
         val best = paths.last().firstOrNull() ?: return null
         val literal = data.words[key] ?: 0
         if (literal > 0 && (best.observed != best.parts - 1 || best.minimum < literal * 150L)) return null
+        // A single word can resemble several short common words. Require an attested pair for longer splits.
         val credible = best.observed == best.parts - 1 ||
-            best.minimum >= (if (best.observed > 0 || best.parts >= 3) 100_000 else 250_000) &&
-                (best.observed > 0 || best.parts <= 3)
+            best.minimum >= (if (best.observed > 0) 100_000 else 250_000) &&
+                (best.observed > 0 || best.parts == 2)
         if (!credible && (best.minimum < 1_500 || best.observed == 0 && best.parts != 2)) return null
         val ambiguous = paths.last().getOrNull(1)?.let { best.score - it.score < 1.5 } == true
         val confident = credible && !ambiguous

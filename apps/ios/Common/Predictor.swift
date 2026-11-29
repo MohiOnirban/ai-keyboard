@@ -667,8 +667,9 @@ struct Predictor {
     guard let best = paths[bytes.count].first else { return nil }
     let literal = lexicon.words[query, default: 0]
     guard literal == 0 || best.observed == best.parts - 1 && best.minimum >= literal * 150 else { return nil }
+    // A single word can resemble several short common words. Require an attested pair for longer splits.
     let credible = best.observed == best.parts - 1 ||
-      best.minimum >= (best.observed > 0 || best.parts >= 3 ? 100_000 : 250_000) && (best.observed > 0 || best.parts <= 3)
+      best.minimum >= (best.observed > 0 ? 100_000 : 250_000) && (best.observed > 0 || best.parts == 2)
     guard credible || best.minimum >= 1_500 && (best.observed > 0 || best.parts == 2) else { return nil }
     let second = paths[bytes.count].dropFirst().first
     let confident = credible && best.score - (second?.score ?? -.infinity) >= 1.5

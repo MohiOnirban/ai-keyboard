@@ -16,6 +16,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.SurroundingText
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -81,6 +83,53 @@ open class KeyboardJourneyTest {
             command("svc data enable")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         }
+    }
+
+    @Test fun playgroundAcceptsHelloAndAutocorrectsOnSpace() {
+        setupKeyboard()
+        touch("Playground", bounds(waitFor("Playground")))
+        fun field() = visibleRoots(false).firstNotNullOfOrNull { root ->
+            root.first { it.isEditable && it.packageName == instrumentation.targetContext.packageName }
+        }
+        touch("Message to rewrite", bounds(eventually("Playground editor") { field() }))
+        touchKey(shiftKey)
+        touchKey("H")
+        touchKey("Suggestion Hello")
+        eventually("completed Hello and advanced cursor") {
+            field()?.let { true.takeIf { _ -> it.text?.toString() == "Hello " && it.textSelectionEnd == 6 } }
+        }
+        type("becuase", "Space", physical = true)
+        eventually("corrected because in the Playground") {
+            field()?.let { true.takeIf { _ -> it.text?.toString() == "Hello because " && it.textSelectionEnd == 14 } }
+        }
+    }
+
+    @Test fun suggestionTapWorksWhenHostOmitsAbsoluteSurroundingOffset() {
+        setupKeyboard()
+        instrumentation.runOnMainSync {
+            // Legacy editor adapters can return surrounding text without its document offset.
+            val field = object : EditText(activity) {
+                override fun onCreateInputConnection(outAttrs: EditorInfo): android.view.inputmethod.InputConnection? {
+                    val base = super.onCreateInputConnection(outAttrs) ?: return null
+                    return object : InputConnectionWrapper(base, false) {
+                        override fun getSurroundingText(before: Int, after: Int, flags: Int): SurroundingText? {
+                            val sample = super.getSurroundingText(before, after, flags) ?: return null
+                            return SurroundingText(sample.text, sample.selectionStart, sample.selectionEnd, -1)
+                        }
+                    }
+                }
+            }
+            field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            activity.setContentView(field)
+            field.requestFocus()
+            WindowCompat.getInsetsController(activity.window, field).show(WindowInsetsCompat.Type.ime())
+        }
+        focusPracticeField()
+        type("teh")
+        touchKey("Suggestion the")
+        editedText("the ")
+        touchKey("Undo")
+        editedText("teh")
     }
 
     @Test fun cursorCorrectionsSpacingAndUndoWorkInTheEditor() {

@@ -98,7 +98,10 @@ internal class EditorAccess {
     /** A fresh absolute position is required before moving or replacing a host range. */
     fun editSnapshot(connection: InputConnection, proveWordEnd: Boolean = false): TextSnapshot? {
         if (Build.VERSION.SDK_INT >= 31) {
-            val sample = connection.getSurroundingText(1601, 64, 0) ?: return null
+            val sample = connection.getSurroundingText(1601, 64, 0)
+            // Android permits an unknown surrounding offset. ExtractedText can
+            // still provide an independently positioned, current editor snapshot.
+            if (sample == null || sample.offset == -1) return extractedSnapshot(connection, proveWordEnd)
             if (sample.offset < 0 || sample.text.length > 3265 ||
                 sample.selectionStart !in 0..sample.text.length || sample.selectionEnd !in 0..sample.text.length) return null
             val text = sample.text.toString()
@@ -106,22 +109,26 @@ internal class EditorAccess {
             val needEnd = proveWordEnd && sample.offset <= 4096 && suffix.length < 64 &&
                 suffix.all { it.isLetter() || Character.getType(it) in 6..8 || it in "'’\u200c\u200d" }
             val complete = if (needEnd) connection.getExtractedText(ExtractedTextRequest(), 0) else null
-            val proven = complete != null && complete.partialStartOffset == -1 && complete.partialEndOffset == -1 &&
+            val proven = complete != null && complete.partialStartOffset == -1 &&
                 complete.startOffset == 0 && complete.text?.length == sample.offset + text.length &&
                 complete.selectionStart == sample.offset + sample.selectionStart &&
                 complete.selectionEnd == sample.offset + sample.selectionEnd &&
                 complete.text?.subSequence(sample.offset, complete.text.length)?.toString() == text
             return TextSnapshot(text, sample.offset, sample.selectionStart, sample.selectionEnd, proven)
         }
+        return extractedSnapshot(connection, proveWordEnd)
+    }
+
+    private fun extractedSnapshot(connection: InputConnection, proveWordEnd: Boolean): TextSnapshot? {
         val sample = connection.getExtractedText(ExtractedTextRequest().apply { if (!proveWordEnd) hintMaxChars = 3265 }, 0) ?: return null
         val text = sample.text ?: return null
-        if (sample.partialStartOffset >= 0 || sample.startOffset < 0 || sample.selectionStart !in 0..text.length ||
+        if (sample.partialStartOffset != -1 || sample.startOffset < 0 || sample.selectionStart !in 0..text.length ||
             sample.selectionEnd !in 0..text.length || kotlin.math.abs(sample.selectionStart - sample.selectionEnd) > 1600) return null
         val left = (minOf(sample.selectionStart, sample.selectionEnd) - 1601).coerceAtLeast(0)
         val right = (maxOf(sample.selectionStart, sample.selectionEnd) + 64).coerceAtMost(text.length)
         return TextSnapshot(text.subSequence(left, right).toString(), sample.startOffset + left,
             sample.selectionStart - left, sample.selectionEnd - left,
-            proveWordEnd && sample.partialEndOffset == -1 && sample.startOffset == 0 && right == text.length)
+            proveWordEnd && sample.startOffset == 0 && right == text.length)
     }
 
     fun replace(connection: InputConnection, target: RewriteTarget, suggestion: String): Boolean {

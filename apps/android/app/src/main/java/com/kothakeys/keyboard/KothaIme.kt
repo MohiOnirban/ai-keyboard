@@ -1106,9 +1106,11 @@ class KothaIme : InputMethodService() {
     private fun beforeCursor(connection: InputConnection): String? {
         if (!traits.wordAssistance || editor.start != editor.end) return null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val around = connection.getSurroundingText(96, 0, 0) ?: return null
-            if (around.selectionStart != around.selectionEnd) return null
-            return around.text.substring(0, around.selectionStart)
+            val around = connection.getSurroundingText(96, 0, 0)
+            if (around != null) {
+                if (around.selectionStart != around.selectionEnd || around.selectionStart !in 0..around.text.length) return null
+                return around.text.substring(0, around.selectionStart)
+            }
         }
         if (editor.start < 0 || !connection.getSelectedText(0).isNullOrEmpty()) return null
         return connection.getTextBeforeCursor(96, 0)?.toString()

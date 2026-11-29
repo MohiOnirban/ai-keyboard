@@ -908,16 +908,25 @@ class KothaIme : InputMethodService() {
 
     private fun commitBoundary(connection: InputConnection, delimiter: String) {
         val language = state.language
-        val raw = word
+        // Some editors finish composition between keystrokes. The strip then tracks a word by range.
+        // Space must use the same word, only while the caret is still at its witnessed end.
+        val tracked = predictionRequest?.direct?.takeIf {
+            word.isEmpty() && language == TypingLanguage.English && settings.correction &&
+                it.selectionStart == it.selectionEnd && it.selectionEnd == it.start + it.value.length
+        }
         val visible = displayedWord()
         val composing = if (wordAssisted) editor.composingWord(connection, visible) else null
-        val snapshot = if (composing == null && (wordAssisted || directWord.isNotEmpty())) editor.editSnapshot(connection) else null
-        val range = composing ?: if (visible.isNotEmpty() && snapshot != null && snapshot.start == snapshot.end &&
+        val snapshot = if (composing == null && (wordAssisted || directWord.isNotEmpty() || tracked != null))
+            editor.editSnapshot(connection, proveWordEnd = tracked?.needsEndProof == true) else null
+        val completed = tracked?.takeIf { it.matches(snapshot) }
+        val raw = completed?.value ?: word
+        val range = composing ?: completed ?: if (visible.isNotEmpty() && snapshot != null && snapshot.start == snapshot.end &&
             snapshot.start >= visible.length && snapshot.text.substring(0, snapshot.start).endsWith(visible)) {
             snapshot.range(snapshot.start - visible.length, snapshot.start)
         } else null
         val safeBoundary = range != null && range.right.firstOrNull()?.let { !it.isLetterOrDigit() && it !in "@._/" } != false
-        val context = wordContext.copy(allowSegmentation = settings.automaticSpacing, touchHints = wordHints.toMap())
+        val context = if (completed != null) predictionRequest?.context ?: PredictionContext()
+            else wordContext.copy(allowSegmentation = settings.automaticSpacing, touchHints = wordHints.toMap())
         val followedByName = !context.sentenceStart && raw.firstOrNull()?.isUpperCase() == true && raw.any(Char::isLowerCase)
         val corrected = if (safeBoundary && settings.correction && language == TypingLanguage.English && !followedByName) {
             prediction?.autocorrect(language, raw, context, settings.predictionProfile(language))
@@ -925,7 +934,7 @@ class KothaIme : InputMethodService() {
         val learn = raw.takeIf { wordAssisted && safeBoundary }?.let { corrected ?: visible }
             ?: directWord.takeIf { it.isNotEmpty() && snapshot?.wordAtCursor()?.range?.value == it }
         val preceding = if (raw.isNotEmpty()) context.previous else snapshot?.wordAtCursor()?.before?.let(OfflinePrediction::contextBefore)?.previous
-        val literal = typedOriginal
+        val literal = completed?.value ?: typedOriginal
         if (range != null && safeBoundary && (corrected != null || language == TypingLanguage.English && literal != raw)) {
             val replacement = (corrected ?: visible) + delimiter
             // Commit the correction and delimiter together, as a normal final IME composition.

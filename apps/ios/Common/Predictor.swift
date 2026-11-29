@@ -92,10 +92,18 @@ struct Predictor {
     var glide: [String: Int] = [:]
     var preceding: [String: [String: Int]] = [:]
     var suffixNext: [String: [String]] = [:]
+    var recoveryWords: [Int: [RecoveryWord]] = [:]
 
-    mutating func index() {
+    mutating func index(_ language: TypingLanguage) {
       sorted = words.keys.sorted()
       glide = words.filter { (2...24).contains($0.key.utf8.count) && $0.key.utf8.allSatisfy { (97...122).contains($0) } }
+      if language == .english {
+        for (word, count) in glide where word.utf8.count >= Predictor.minimumRecoveryLength && count >= 1_000 {
+          let bytes = Array(word.utf8)
+          recoveryWords[bytes.count, default: []].append(RecoveryWord(word: word, bytes: bytes,
+            bigrams: Predictor.bigramMask(bytes)))
+        }
+      }
       for (left, successors) in following where !left.isEmpty && !left.contains(" ") {
         for (right, count) in successors { preceding[right, default: [:]][left] = count }
       }
@@ -140,6 +148,12 @@ struct Predictor {
     }
   }
 
+  private struct RecoveryWord {
+    let word: String
+    let bytes: [UInt8]
+    let bigrams: [UInt64]
+  }
+
   private enum Edit: Int {
     case doubleEdit, split, substitute, insertOrDelete, adjacent, repeated, transpose, apostrophe
 
@@ -164,6 +178,8 @@ struct Predictor {
   }
 
   static let letters = CharacterSet.letters.union(.nonBaseCharacters)
+  private static let minimumRecoveryLength = 6
+  private static let maximumRecoveryLength = 24
   private static let alphabet = Array("abcdefghijklmnopqrstuvwxyz".utf8)
   private static let adjacent: [UInt8: Set<UInt8>] = {
     let rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"].map { Array($0.utf8) }
@@ -211,7 +227,7 @@ struct Predictor {
         }
       }
     }
-    for language in Array(languages.keys) { languages[language]?.index() }
+    for language in Array(languages.keys) { languages[language]?.index(language) }
   }
 
   func glideVocabulary(language: TypingLanguage) -> [String: Int] { languages[language]?.glide ?? [:] }
@@ -345,8 +361,12 @@ struct Predictor {
         add(word, bonus: learnedBoost)
       }
       if !personal.contains(where: { Self.normalized($0) == query }) {
-        for candidate in spellings(query, language: language, lexicon: lexicon, context: context, history: history) {
+        let edits = spellings(query, language: language, lexicon: lexicon, context: context, history: history)
+        for candidate in edits {
           add(candidate.word, bonus: candidate.score - score(candidate.word, using: lexicon, in: context, history: history))
+        }
+        if language == .english && (edits.first?.edit ?? .doubleEdit) == .doubleEdit {
+          offerRecovery(query, lexicon: lexicon, history: history, excluding: Set(edits.map(\.word)), add: add)
         }
       }
     }
@@ -395,9 +415,20 @@ struct Predictor {
     if best.edit != .split && adjacentContext == 0 && ranked.contains(where: { $0.edit == .split }) { return nil }
     let corpusCount = lexicon.occurrences[best.word, default: 0]
     let count = lexicon.words[best.word, default: 0]
+    // One phrase example cannot settle two plausible repairs that add and remove different letters.
+    if best.edit == .insertOrDelete && best.word.count < query.count &&
+      context.one[best.word, default: 0] < 2 && context.two[best.word, default: 0] < 2 &&
+      context.right[best.word, default: 0] == 0 && ranked.contains(where: { other in
+        let otherCount = lexicon.words[other.word, default: 0]
+        return other.edit == .insertOrDelete && other.word.count > query.count &&
+          otherCount >= 1_000 && otherCount * 8 >= count
+      }) { return nil }
+
     let frequent = count >= 300 || corpusCount >= 3
     let margin = best.score - (ranked.dropFirst().first?.score ?? 0)
-    if best.edit == .apostrophe && (contextCount > 0 || lexicon.words[query] == nil && frequent)
+    // The spelling filter already excludes common bare words and forms present in the authored corpus.
+    let authoredContraction = corpusCount >= 8 && lexicon.words[query] != nil
+    if best.edit == .apostrophe && (contextCount > 0 || lexicon.words[query] == nil && frequent || authoredContraction)
       || best.edit == .transpose && (frequent || contextCount >= 2)
       || best.edit == .repeated && query.count >= 4 && frequent && margin >= 5
       || [.insertOrDelete, .adjacent, .substitute].contains(best.edit) &&
@@ -492,6 +523,98 @@ struct Predictor {
     }
     if let segment { result.append(segment) }
     return result.sorted { (-$0.score, $0.word) < (-$1.score, $1.word) }
+  }
+
+  // Recovery candidates are offered for explicit selection. They never participate in autocorrect.
+  private func offerRecovery(_ query: String, lexicon: Lexicon, history: [String: TypingHistory.Counts],
+    excluding existing: Set<String>, add: (String, Double) -> Void
+  ) {
+    guard (Self.minimumRecoveryLength...Self.maximumRecoveryLength).contains(query.utf8.count),
+      query.utf8.allSatisfy({ (97...122).contains($0) }), lexicon.words[query] == nil,
+      languages[.banglish]?.words[query] == nil, (history[query]?.typed ?? 0) < 2,
+      (history[query]?.accepted ?? 0) == 0 else { return }
+    let bytes = Array(query.utf8)
+    let mask = Self.bigramMask(bytes)
+    let limit = bytes.count == Self.minimumRecoveryLength ? 8 : 9
+    var positions = Array(repeating: UInt32(0), count: 26)
+    for (index, byte) in bytes.enumerated() { positions[Int(byte) - 97] |= UInt32(1) << index }
+    let width = Self.maximumRecoveryLength + 1
+    var rows = Array(repeating: 0, count: 3 * width)
+    for length in (bytes.count - 3)...(bytes.count + 3) {
+      for candidate in lexicon.recoveryWords[length] ?? [] {
+        // Two unchanged adjacent letter pairs provide a cheap filter before scoring.
+        guard Self.sharesTwoPairs(mask, candidate.bigrams),
+          2 * (max(bytes.count, length) - Self.sharedLettersInOrder(candidate.bytes, positions: positions)) <= limit,
+          !existing.contains(candidate.word), history[query]?.rejectedTargets?[candidate.word] == nil else { continue }
+        let cost = Self.recoveryCost(bytes, candidate.bytes, rows: &rows, width: width, limit: limit)
+        if cost <= limit { add(candidate.word, Double(19 - 2 * cost)) }
+      }
+    }
+  }
+
+  private static func bigramMask(_ bytes: [UInt8]) -> [UInt64] {
+    var bits = Array(repeating: UInt64(0), count: 4)
+    for index in 1..<bytes.count {
+      let pair = (Int(bytes[index - 1]) - 97) * 26 + Int(bytes[index]) - 97
+      bits[(pair / UInt64.bitWidth) % bits.count] |= UInt64(1) << (pair % UInt64.bitWidth)
+    }
+    return bits
+  }
+
+  private static func sharesTwoPairs(_ left: [UInt64], _ right: [UInt64]) -> Bool {
+    var matches = 0
+    for index in left.indices {
+      matches += (left[index] & right[index]).nonzeroBitCount
+      if matches >= 2 { return true }
+    }
+    return false
+  }
+
+  // A bit-parallel longest common subsequence gives a lower bound of two points per edit.
+  private static func sharedLettersInOrder(_ bytes: [UInt8], positions: [UInt32]) -> Int {
+    var row: UInt32 = 0
+    for byte in bytes {
+      let match = row | positions[Int(byte) - 97]
+      row = match & ~(match &- ((row << 1) | 1))
+    }
+    return row.nonzeroBitCount
+  }
+
+  private static func isVowel(_ byte: UInt8) -> Bool {
+    byte == 97 || byte == 101 || byte == 105 || byte == 111 || byte == 117
+  }
+
+  private static func omissionCost(_ bytes: [UInt8], _ index: Int) -> Int {
+    let byte = bytes[index]
+    return isVowel(byte) || index > 0 && byte == bytes[index - 1] ||
+      index + 1 < bytes.count && byte == bytes[index + 1] ? 2 : 4
+  }
+
+  // Weighted optimal string alignment favors transpositions and omitted vowels or repeated letters.
+  private static func recoveryCost(_ a: [UInt8], _ b: [UInt8], rows: inout [Int], width: Int, limit: Int) -> Int {
+    var older = 0, previous = width, row = 2 * width
+    rows[previous] = 0
+    for j in b.indices { rows[previous + j + 1] = rows[previous + j] + omissionCost(b, j) }
+    var previousMinimum = 0
+    for i in a.indices {
+      let deletion = omissionCost(a, i)
+      rows[row] = rows[previous] + deletion
+      var minimum = rows[row]
+      for j in b.indices {
+        let substitution = a[i] == b[j] ? 0 : isVowel(a[i]) && isVowel(b[j]) ? 3 : 4
+        var cost = min(rows[previous + j + 1] + deletion, rows[row + j] + omissionCost(b, j),
+          rows[previous + j] + substitution)
+        if i > 0 && j > 0 && a[i] == b[j - 1] && a[i - 1] == b[j] {
+          cost = min(cost, rows[older + j - 1] + 2)
+        }
+        rows[row + j + 1] = cost
+        minimum = min(minimum, cost)
+      }
+      if minimum > limit && previousMinimum > limit { return limit + 1 }
+      previousMinimum = minimum
+      (older, previous, row) = (previous, row, older)
+    }
+    return rows[previous + b.count]
   }
 
   private static func distance<T: Equatable>(_ a: [T], _ b: [T], atMost limit: Int) -> Int {

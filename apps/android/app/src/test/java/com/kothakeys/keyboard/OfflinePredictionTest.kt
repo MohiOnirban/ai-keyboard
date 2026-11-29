@@ -55,6 +55,36 @@ class OfflinePredictionTest {
         assertNull(lexicon.autocorrect(english, "goodnight", PredictionContext()))
     }
 
+    @Test fun spellingRecoveryOffersDistantMatchesAsManualChoices() {
+        val recovery = OfflinePrediction(sequenceOf("banglish\tami kortesi"), sequenceOf(
+            "en\tboyfriend\t53124", "en\tgirlfriend\t56475", "en\tforbidden\t22000",
+            "en\tfriendship\t19225", "en\tquestion\t140970", "en\tbirthday\t72140",
+            "en\taccommodation\t1289", "en\ttomorrow\t248729", "en\tbecause\t880112",
+        ))
+        for ((typed, expected) in listOf(
+            "boyfirn" to "boyfriend",
+            "freindhsip" to "friendship",
+            "qeuston" to "question",
+            "bthday" to "birthday",
+            "acomodaton" to "accommodation",
+        )) {
+            val suggestions = recovery.suggestions(english, typed)
+            assertEquals(typed, suggestions.first())
+            assertTrue("$typed should offer $expected, got $suggestions", expected in suggestions)
+            assertTrue(expected in recovery.spelling(english, typed, emptySet()))
+            assertNull(recovery.autocorrect(english, typed, PredictionContext()))
+        }
+        assertEquals("because", recovery.autocorrect(english, "becuase", PredictionContext()))
+        assertEquals("kortesi", recovery.suggestions(english, "kortesi").first())
+        assertEquals(listOf("boyfirn"), recovery.suggestions(english, "boyfirn",
+            profile = PredictionProfile(dictionary = setOf("Boyfirn"))))
+        assertEquals(listOf("boyfirn"), recovery.suggestions(english, "boyfirn",
+            profile = PredictionProfile(learned = mapOf("boyfirn" to 2))))
+        assertEquals(listOf("boyfirn"), recovery.suggestions(english, "boyfirn",
+            profile = PredictionProfile(rejected = mapOf("boyfirn" to setOf("boyfriend")))))
+        assertNull(recovery.autocorrect(english, "Boyfirn", PredictionContext()))
+    }
+
     @Test fun followingWordAndTouchCanDisambiguateAnExistingWord() {
         val ranker = OfflinePrediction(sequenceOf("en\tgold medal", "en\tgood weather"),
             sequenceOf("en\tgood\t80000", "en\tgold\t12000"))
@@ -74,6 +104,40 @@ class OfflinePredictionTest {
         assertEquals("can't", withFrequency.autocorrect(english, "cant", PredictionContext("we")))
         assertNull(withFrequency.autocorrect(english, "cant", PredictionContext("ancient", "the")))
         assertTrue("can't" in withFrequency.suggestions(english, "cant"))
+    }
+
+    @Test fun stronglyAttestedContractionsCanReplaceSubtitleFormsWithoutFollowingContext() {
+        val ranker = OfflinePrediction(sequence {
+            repeat(8) { yield("en\tI'm here") }
+            repeat(8) { yield("en\tyou're right") }
+            repeat(6) { yield("en\tcan't go") }
+            repeat(18) { yield("en\tI'd stay") }
+            repeat(11) { yield("en\tI'll go") }
+            yield("en\they are already gone")
+        }, sequenceOf("en\tim\t6553", "en\tyoure\t1542", "en\tcant\t3936", "en\tid\t16835", "en\till\t24763"))
+        val unrelated = PredictionContext(previous = "well")
+        assertEquals("I'm", ranker.autocorrect(english, "im", unrelated))
+        assertEquals("you're", ranker.autocorrect(english, "youre", unrelated))
+        assertNull(ranker.autocorrect(english, "cant", unrelated))
+        assertNull(ranker.autocorrect(english, "id", unrelated))
+        assertNull(ranker.autocorrect(english, "Id", PredictionContext(sentenceStart = true)))
+        assertNull(ranker.autocorrect(english, "Ill", PredictionContext(sentenceStart = true)))
+        assertNull(ranker.autocorrect(english, "IM", unrelated))
+        assertNull(ranker.autocorrect(english, "im", unrelated, PredictionProfile(dictionary = setOf("im"))))
+        assertNull(ranker.autocorrect(english, "im", unrelated,
+            PredictionProfile(rejected = mapOf("im" to setOf("i'm")))))
+    }
+
+    @Test fun oneObservedPhraseCannotSettleCompetingSpellingEdits() {
+        val ranker = OfflinePrediction(sequenceOf("en\twe can improve the draft", "en\tthey improvise on Fridays"),
+            sequenceOf("en\timprove\t7114", "en\timprovise\t1680"))
+        val context = PredictionContext(previous = "can", previousPrevious = "we")
+        assertNull(ranker.autocorrect(english, "improvse", context))
+        assertTrue("improvise" in ranker.suggestions(english, "improvse", context))
+        val repeatedContext = OfflinePrediction(
+            sequenceOf("en\twe can improve the draft", "en\twe can improve this project"),
+            sequenceOf("en\timprove\t7114", "en\timprovise\t1680"))
+        assertEquals("improve", repeatedContext.autocorrect(english, "improvse", context))
     }
 
     @Test fun supportsEditKindsAndPreservesVocabulary() {

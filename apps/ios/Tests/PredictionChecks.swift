@@ -16,6 +16,8 @@ import Foundation
       predictor.correction(for: word, after: after, language: language, personal: local, history: history)
     }
 
+    let repeatedPattern = Predictor("en\twe can improve the draft\nen\twe can improve this project",
+      frequencies: "en\timprove\t7114\nen\timprovise\t1680")
     let checks = [
       ("contraction first", words("im").first == "I'm"),
       ("original preserved", words("im").contains("im")),
@@ -36,6 +38,18 @@ import Foundation
       ("Bangla context", Predictor.context(in: "আমি একটু ") == "আমি একটু"),
       ("high-confidence automatic edit", correction("teh") == "the"),
       ("automatic contraction at sentence start", correction("im") == "I'm"),
+      ("uncontextual contraction I'm", correction("im", after: "well") == "I'm"),
+      ("uncontextual contraction you're", correction("youre", after: "perhaps") == "you're"),
+      ("unambiguous letter swaps", correction("becuase", after: "it happened") == "because"),
+      ("repeated letters", correction("tommorow", after: "see you") == "tomorrow"),
+      ("vowel swap", correction("definately", after: "this is") == "definitely"),
+      ("ambiguous id", correction("id", after: "well") == nil),
+      ("uppercase initialism", correction("IM", after: "well") == nil),
+      ("saved contraction form", correction("im", after: "well", local: ["im"]) == nil),
+      ("one collocation cannot settle competing spellings", correction("improvse", after: "we can") == nil &&
+        words("improvse", after: "we can").contains("improvise")),
+      ("repeated collocation can settle competing spellings", repeatedPattern.correction(for: "improvse",
+        after: "we can", language: .english, personal: []) == "improve"),
       ("intentional spelling", correction("teh", local: ["Teh"]) == nil),
       ("capitalized name", correction("Teh") == nil),
       ("valid ambiguous word", correction("cant", after: "the ancient") == nil),
@@ -44,6 +58,25 @@ import Foundation
       ("address protection", correction("hi@example.com") == nil),
     ]
     for (name, success) in checks { precondition(success, name) }
+
+    let recoveryCases = [
+      ("boyfirn", "boyfriend"), ("freindhsip", "friendship"), ("qeuston", "question"),
+      ("bthday", "birthday"), ("acomodaton", "accommodation"),
+    ]
+    for (typed, expected) in recoveryCases {
+      let suggestions = words(typed)
+      precondition(suggestions.contains(typed) && suggestions.contains(expected), "\(typed): \(suggestions)")
+      precondition(correction(typed) == nil)
+    }
+    precondition(words("boyfirn", local: ["Boyfirn"]) == ["boyfirn"])
+    var recoveryHistory = TypingHistory()
+    recoveryHistory.record("boyfirn", in: .english, as: .typed)
+    recoveryHistory.record("boyfirn", in: .english, as: .accepted)
+    precondition(words("boyfirn", history: recoveryHistory.words(in: .english)) == ["boyfirn"])
+    recoveryHistory = TypingHistory()
+    recoveryHistory.reject("boyfirn", suggestion: "boyfriend", in: .english)
+    precondition(!words("boyfirn", history: recoveryHistory.words(in: .english)).contains("boyfriend"))
+    precondition(correction("Boyfirn") == nil)
 
     let ranker = Predictor("en\tgold medal\nen\tgood weather\nen\twe will be there", frequencies:
       "en\tgood\t80000\nen\tgold\t12000\nen\tdefinitely\t20000\nen\tback\t500000\nen\tend\t180000\nen\tbacked\t12000")
@@ -86,6 +119,6 @@ import Foundation
     let json = try JSONEncoder().encode(history)
     let restored = try JSONDecoder().decode(TypingHistory.self, from: json)
     precondition(restored == history)
-    print("\(checks.count + 16) predictor and local history checks passed")
+    print("\(checks.count + recoveryCases.count * 2 + 20) predictor and local history checks passed")
   }
 }

@@ -103,8 +103,11 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
 
     private data class RankedEdit(val word: String, val edit: Edit, val score: Double, val frequency: Int)
     private data class RankedWord(val word: String, val score: Double)
+    private data class RecoveryWord(val word: String, val bigrams: LongArray, val weight: Double)
 
     private val languages = mapOf("en" to LanguageData(), "banglish" to LanguageData(), "bn" to LanguageData())
+
+    private val recoveryWords: Map<Int, List<RecoveryWord>>
 
     init {
         lines.forEach { line ->
@@ -141,6 +144,10 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
             language.addWord(wordKey(word), count)
         }
         languages.values.forEach(LanguageData::index)
+        recoveryWords = languages.getValue("en").glide.asSequence()
+            .filter { (word, count) -> word.length in MIN_RECOVERY_LENGTH..MAX_EDIT_LENGTH && count >= 1_000 }
+            .map { (word, count) -> RecoveryWord(word, bigramMask(word), log2(count + 1.0)) }
+            .groupBy { it.word.length }
     }
 
     fun glideVocabulary(language: TypingLanguage): Map<String, Int> = languageData(language).glide
@@ -209,7 +216,7 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
                 (contextWords.previous[candidate] ?: 0) >= 2)
         }
         val preferred = (correction?.word ?: preferredCompletion?.word)?.let { display(language, it, word) }
-        val corrections = edits.map { RankedWord(it.word, it.score) }
+        val corrections = spellingChoices(language, key, data, contextWords, profile, edits, correction == null)
         val order = compareByDescending<RankedWord> { it.score }.thenBy { it.word }
         // Leave space for both an edit and a completion when the strip has no confident leading candidate.
         val alternatives = listOfNotNull(corrections.firstOrNull(), completions.firstOrNull()).sortedWith(order) +
@@ -220,8 +227,46 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
 
     fun spelling(language: TypingLanguage, word: String, personal: Set<String>): List<String> {
         val data = languageData(language)
-        return edits(language, wordKey(word), data, Related(), PredictionProfile(personal))
+        val key = wordKey(word)
+        val context = Related()
+        val profile = PredictionProfile(personal)
+        val edits = edits(language, key, data, context, profile)
+        return spellingChoices(language, key, data, context, profile, edits,
+            language == TypingLanguage.English && chooseAutomatic(word, edits, data, context, profile) == null)
             .take(MAX_SUGGESTIONS).map { display(language, it.word, word) }
+    }
+
+    // Recovery candidates are offered for explicit selection. They never participate in autocorrect.
+    private fun spellingChoices(
+        language: TypingLanguage, key: String, data: LanguageData, related: Related,
+        profile: PredictionProfile, edits: List<RankedEdit>, allowRecovery: Boolean,
+    ): List<RankedWord> {
+        val choices = edits.map { RankedWord(it.word, it.score) }
+        if (!allowRecovery || language != TypingLanguage.English || key.length !in MIN_RECOVERY_LENGTH..MAX_EDIT_LENGTH ||
+            key.any { it !in 'a'..'z' } || profile.keeps(key) || key in data.words ||
+            key in languages.getValue("banglish").words) return choices
+
+        val mask = bigramMask(key)
+        val rows = Array(3) { IntArray(MAX_EDIT_LENGTH + 1) }
+        val knownEdits = edits.mapTo(hashSetOf()) { it.word }
+        val limit = if (key.length == MIN_RECOVERY_LENGTH) 8 else 9
+        val positions = IntArray(26)
+        for (i in key.indices) positions[key[i] - 'a'] = positions[key[i] - 'a'] or (1 shl i)
+        val recovered = mutableListOf<RankedWord>()
+        for (length in key.length - 3..key.length + 3) {
+            for (candidate in recoveryWords[length].orEmpty()) {
+                // Two unchanged adjacent letter pairs provide a cheap filter before scoring.
+                if (!sharesTwoPairs(mask, candidate.bigrams) ||
+                    2 * (maxOf(key.length, length) - sharedLettersInOrder(candidate.word, positions)) > limit ||
+                    candidate.word in knownEdits || profile.rejects(key, candidate.word)) continue
+                val cost = recoveryCost(key, candidate.word, rows, limit)
+                if (cost <= limit) {
+                    recovered.add(RankedWord(candidate.word, 17.0 - 2 * cost + candidate.weight +
+                        related.weight(candidate.word)))
+                }
+            }
+        }
+        return (choices + recovered).sortedWith(compareByDescending<RankedWord> { it.score }.thenBy { it.word })
     }
 
     fun autocorrect(language: TypingLanguage, word: String, personal: Set<String>): String? =
@@ -249,16 +294,25 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
         if (profile.rejects(key, wordKey(best.word)) || key in languages.getValue("banglish").words) return null
         if (word.firstOrNull()?.isUpperCase() == true && related.start.isEmpty()) return null
         val margin = best.score - (options.getOrNull(1)?.score ?: 0.0)
-        val strongContext = (related.pair[best.word] ?: 0) >= 1 || (related.previous[best.word] ?: 0) >= 2
+        val pairUses = related.pair[best.word] ?: 0
+        val previousUses = related.previous[best.word] ?: 0
+        val strongContext = pairUses >= 1 || previousUses >= 2
         if (best.edit != Edit.Split && !strongContext && options.any { it.edit == Edit.Split }) return null
         val literalFrequency = data.words[key] ?: 0
         if (literalFrequency > 0 && best.edit != Edit.Split) {
-            // Subtitle frequencies also contain unpunctuated dialogue. Require independent context before replacing one.
-            val supportsContraction = strongContext || (related.previous[best.word] ?: 0) >= 1 ||
-                (related.start[best.word] ?: 0) >= 2
             if (best.edit != Edit.Apostrophe || literalFrequency >= 50_000 || key in data.authored ||
-                !supportsContraction || word.none(Char::isLowerCase)) return null
+                word.none(Char::isLowerCase)) return null
+            // Subtitle dialogue often drops apostrophes. Trust common authored contractions over rare bare forms.
+            val authoredUses = (data.starts[best.word] ?: 0) + data.preceding[best.word].orEmpty().values.sum()
+            val supportsContraction = strongContext || previousUses >= 1 ||
+                literalFrequency < 12_000 && ((related.start[best.word] ?: 0) >= 2 || authoredUses >= 8)
+            if (!supportsContraction) return null
         }
+        // One phrase example cannot settle two plausible repairs that add and remove different letters.
+        if (best.edit == Edit.InsertDelete && best.word.length < key.length &&
+            previousUses < 2 && pairUses < 2 && (related.following[best.word] ?: 0) == 0 &&
+            options.any { it.edit == Edit.InsertDelete && it.word.length > key.length &&
+                it.frequency >= 1_000 && it.frequency.toLong() * 8 >= best.frequency }) return null
         val confident = when (best.edit) {
             Edit.Apostrophe -> best.frequency >= 2 && margin >= 3
             Edit.Transposed -> key.length >= 3 && best.frequency >= 2 && margin >= 2
@@ -409,6 +463,8 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
     companion object {
         private const val MAX_SUGGESTIONS = 3
         private const val MAX_EDIT_LENGTH = 24
+        private const val MIN_RECOVERY_LENGTH = 6
+        private const val VOWELS = "aeiou"
         private val wordPattern = Regex("[\\p{L}][\\p{L}\\p{M}\\u200c\\u200d]*(?:['’][\\p{L}][\\p{L}\\p{M}\\u200c\\u200d]*)*")
         private val englishPronoun = Regex("(?<![a-z])i(?=[' ]|$)")
         private val openingQuotes = "\"'“‘([{"
@@ -472,6 +528,77 @@ internal class OfflinePrediction(lines: Sequence<String>, frequencyLines: Sequen
             val (rowA, xA) = keyPositions[a] ?: return false
             val (rowB, xB) = keyPositions[b] ?: return false
             return kotlin.math.abs(rowA - rowB) <= 1 && kotlin.math.abs(xA - xB) <= 4
+        }
+
+        private fun bigramMask(word: String): LongArray {
+            val bits = LongArray(4)
+            for (i in 1 until word.length) {
+                val pair = (word[i - 1] - 'a') * 26 + (word[i] - 'a')
+                val group = (pair / Long.SIZE_BITS) % bits.size
+                bits[group] = bits[group] or (1L shl (pair % Long.SIZE_BITS))
+            }
+            return bits
+        }
+
+        private fun sharesTwoPairs(left: LongArray, right: LongArray): Boolean {
+            var matches = 0
+            for (i in left.indices) {
+                matches += (left[i] and right[i]).countOneBits()
+                if (matches >= 2) return true
+            }
+            return false
+        }
+
+        // A bit-parallel longest common subsequence gives a lower bound of two points per edit.
+        private fun sharedLettersInOrder(word: String, positions: IntArray): Int {
+            var row = 0
+            for (letter in word) {
+                val match = row or positions[letter - 'a']
+                row = match and (match - ((row shl 1) or 1)).inv()
+            }
+            return row.countOneBits()
+        }
+
+        private fun omissionCost(word: String, index: Int): Int = when {
+            word[index] in VOWELS || word[index] == word.getOrNull(index - 1) ||
+                word[index] == word.getOrNull(index + 1) -> 2
+            else -> 4
+        }
+
+        // Weighted optimal string alignment favors transpositions and omitted vowels or repeated letters.
+        private fun recoveryCost(a: String, b: String, rows: Array<IntArray>, limit: Int): Int {
+            var older = rows[0]
+            var previous = rows[1]
+            var row = rows[2]
+            previous[0] = 0
+            for (j in b.indices) previous[j + 1] = previous[j] + omissionCost(b, j)
+            var previousMinimum = 0
+            for (i in a.indices) {
+                val deletion = omissionCost(a, i)
+                row[0] = previous[0] + deletion
+                var minimum = row[0]
+                for (j in b.indices) {
+                    val substitution = when {
+                        a[i] == b[j] -> 0
+                        a[i] in VOWELS && b[j] in VOWELS -> 3
+                        else -> 4
+                    }
+                    var cost = minOf(previous[j + 1] + deletion, row[j] + omissionCost(b, j),
+                        previous[j] + substitution)
+                    if (i > 0 && j > 0 && a[i] == b[j - 1] && a[i - 1] == b[j]) {
+                        cost = minOf(cost, older[j - 1] + 2)
+                    }
+                    row[j + 1] = cost
+                    minimum = minOf(minimum, cost)
+                }
+                if (minimum > limit && previousMinimum > limit) return limit + 1
+                previousMinimum = minimum
+                val next = older
+                older = previous
+                previous = row
+                row = next
+            }
+            return previous[b.length]
         }
 
         private fun withinTwoEdits(a: String, b: String): Boolean {

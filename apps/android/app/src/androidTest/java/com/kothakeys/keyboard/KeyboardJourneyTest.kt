@@ -132,6 +132,24 @@ open class KeyboardJourneyTest {
         editedText("teh")
     }
 
+    @Test fun spellingRecoverySuggestionsInsertTheChosenWord() {
+        setupKeyboard()
+        focusPracticeField()
+        selectEnglishLayout()
+        val cases = listOf(
+            "boyfirn" to "boyfriend", "girlfrnd" to "girlfriend",
+            "improvse" to "improvise", "impressve" to "impressive",
+            "tommorow" to "tomorrow", "definately" to "definitely",
+            "becuase" to "because", "im" to "I'm",
+        )
+        for ((typed, intended) in cases) {
+            setPracticeText("")
+            type(typed)
+            touchKey("Suggestion $intended")
+            editedText("$intended ")
+        }
+    }
+
     @Test fun cursorCorrectionsSpacingAndUndoWorkInTheEditor() {
         setupKeyboard()
         focusPracticeField()
